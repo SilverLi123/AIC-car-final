@@ -192,7 +192,8 @@ ssh -o ConnectTimeout=5 "$HOST" "REMOTE_DIR='$REMOTE_DIR' bash -s" << 'EOF'
 set -Eeuo pipefail
 LIB_DIR="$REMOTE_DIR/src/line_follow_ws/install/line_follower/lib/line_follower"
 CFG_DIR="$REMOTE_DIR/src/line_follow_ws/install/line_follower/share/line_follower/config/parameter_presets"
-for bin in line_follower_node detection_turn_controller cmd_mux_node start_toggle_node; do
+for bin in line_follower_node detection_turn_controller cmd_mux_node start_toggle_node \
+  fork_semifinal_line_follower_node fork_semifinal_detection_turn_controller fork_semifinal_cmd_mux_node; do
   [[ -x "$LIB_DIR/$bin" ]] || { echo "Missing installed binary: $LIB_DIR/$bin" >&2; exit 1; }
 done
 for yaml_file in "$CFG_DIR/YOLO_RING_BASE.yaml" "$CFG_DIR/YOLO_FORK_BASE.yaml"; do
@@ -207,5 +208,5 @@ echo "部署与编译全部成功！明日上车可直接运行："
 echo "  # 1) 环岛地图（Ring Verified 0.52 m/s, 30.43-31.96s）："
 echo "  cd $REMOTE_DIR && bash src/scripts/start_line_following.sh --map ring --params YOLO_RING_BASE.yaml --yolo --yolo-model best_modified_yolov8_v3.bin --record-tag RING_BASE"
 echo ""
-echo "  # 2) 岔路地图（Fork Verified FORK_GAP_FIX1 基线）："
+echo "  # 2) 岔路地图（Fork 11-01 复赛状态基线）："
 echo "  cd $REMOTE_DIR && bash src/scripts/start_line_following.sh --map fork --params YOLO_FORK_BASE.yaml --yolo --yolo-model best_modified_yolov8_v3.bin --record-tag FORK_BASE"

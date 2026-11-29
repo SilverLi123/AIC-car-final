@@ -2,13 +2,13 @@
 
 全球校园人工智能算法精英大赛（AIC）智能车视觉规划赛代码库（RDK X5 + ROS 2 Humble / TROS + Wheeltec 阿克曼底盘）。
 
-**当前 `main` 已统一为单套双图基线**：同一份 C++ 节点通过 YAML 预设无缝切换**环岛图（Ring）**与**岔路图（Fork）**，不再存在两套分裂工作区。
+**当前 `main` 采用同一仓库内的双图隔离入口**：**环岛图（Ring）**使用主线 `line_follower_node` + `detection_turn_controller` + `cmd_mux_node`；**岔路图（Fork）**独立路由至 11-01 复赛状态节点 `fork_semifinal_*`（通过 `start_line_following.sh --map fork` 自动切换，互不干扰）。
 
 ## 仓库分支说明
 
 | 分支 | 用途与说明 |
 | --- | --- |
-| **`main`** | **唯一开发与部署主分支**：统一版 C++ 巡线/避障/T-merge/数字转向/4 级 MUX 节点，合并环岛优胜表现（`0.52 m/s` 3 圈稳跑 `30.43–31.96s`）与岔路最佳表现（`FORK_GAP_FIX1`），配套一键部署、机载编译、录包分析与离线单测。 |
+| **`main`** | **唯一开发与部署主分支**：包含环岛优胜版（`YOLO_RING_STEP2_YAW165.yaml` `29.14s` / `YOLO_RING_BASE.yaml` `0.52 m/s` 3 圈稳跑 `30.43–31.96s`）与独立隔离的岔路复赛版（11-01 `ef5ebfe`，`fork_semifinal_*`），配套一键部署、机载编译、录包分析与离线单测。 |
 | **`baseline/dual-20261126`** | 早期车端双工作区快照分支，**保持只读存档，请勿修改或推送**。 |
 
 ---
@@ -65,14 +65,14 @@ bash src/scripts/start_line_following.sh \
   --record-tag RING_BASE
 ```
 
-**2) 岔路图（Fork Map，当前最佳验证基线 `FORK_GAP_FIX1`）：**
+**2) 岔路图（Fork Map，11-01 复赛状态基线 `YOLO_FORK_BASE.yaml`）：**
 ```bash
 cd /home/sunrise/aic_car_v2_20261126 && \
 bash src/scripts/start_line_following.sh \
   --map fork \
   --params YOLO_FORK_BASE.yaml \
   --yolo --yolo-model best_modified_yolov8_v3.bin \
-  --record-tag FORK_BASE
+  --record-tag FORK_SEMIFINAL
 ```
 
 **3) 交互菜单模式（按回车即选 `#1 [默认推荐基线]`）：**
@@ -119,19 +119,18 @@ python3 src/scripts/analyze_bag.py --compare /mnt/aic_usb/aic_bags_YYYYMMDD/
 | 地图 | 默认推荐 YAML | 已验证表现 | 模式开关与核心机制 |
 | --- | --- | --- | --- |
 | **环岛图 (`ring`)** | [`YOLO_RING_BASE.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_BASE.yaml) | `0.52 m/s`，实测 3/3 圈 `30.43–31.96s`，4/4 数字，odom 反向制动 `8.6–11.7cm` | `enable_tjunction_merge: false`, `enable_passable_gap_red_avoid: false`；`OPT3` 上沿红障预瞄、反鞭限幅、`one_side_dead_end` 外锥保护；进阶提速见 [`ring_opt4_20261127/`](src/line_follow_ws/src/line_follower/config/parameter_presets/ring_opt4_20261127/) |
-| **岔路图 (`fork`)** | [`YOLO_FORK_BASE.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_BASE.yaml) | `0.28 m/s`，`FORK_GAP_FIX1` 验证：`5 -> 8 -> ┤并线(0.78m) -> 红区 -> 锥1 -> 黄线3`（`LOST=0`） | `enable_tjunction_merge: true`, `enable_passable_gap_red_avoid: true`；`0.65` 近地 ROI + 多目标投票（`min_winner_conf: 0.55`）+ `┤` 丁字全白行并线 + 未桥接 `binary_mask` 缺口制导；进阶档见 [`fork_teammate_exp_20261127/`](src/line_follow_ws/src/line_follower/config/parameter_presets/fork_teammate_exp_20261127/) |
+| **岔路图 (`fork`)** | [`YOLO_FORK_BASE.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_BASE.yaml) | **11-01 `ef5ebfe` 复赛状态**：`0.70 m/s`（实车确认可跑完） | 独立 `fork_semifinal_*` 节点 + `line_follower_fork_semifinal*.launch.py`：纯双带预瞄巡线 + 基础软避障 + 简单 `frame_window` 数字转向（无 `tjunction_merge` / `red_zone_cluster` / `passable_gap`）；可选 [`RB_S078_..._NOCUT.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/RB_S078_083_R040_P050_Y005_CURVE_PREVIEW_F050_RC026_NOCUT.yaml) 与 [`S_060_thr005.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/S_060_thr005.yaml) |
 | **环岛热身备份** | [`YOLO_RING_SAFE_S028.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_SAFE_S028.yaml) | `0.28 m/s` 稳健基础版 | 光线变化或新场地摸底用 |
 
-> 详细调优细节与岔路 2 号红锥分析见 [`20261128_双图统一基线与实车调优指南.md`](docs/实车测试/20261128_双图统一基线与实车调优指南.md)。
+> 详细参数记录与最新交接见 [`handoff.md`](handoff.md)。
 
 ## 仓库目录结构
 
 - `handoff.md`：当前最优参数、启动命令与遗留问题交接清单（每次收工更新）
 - `src/car_ws`：Wheeltec 底盘 ROS 2 工作区
-- `src/line_follow_ws/src/line_follower`：统一 C++ 巡线、避障、`┤` T-merge、多目标数字投票转向与 4 级 MUX 节点
-  - `include/line_follower/passable_gap_guidance.hpp`：岔路未桥接白路可通行缺口制导
+- `src/line_follow_ws/src/line_follower`：包含 Ring 主线节点与 Fork 复赛隔离节点（`fork_semifinal_*`）
   - `include/line_follower/red_lat_accel_limiter.hpp`：OPT4 高速避障侧向加速度与转向变化率限幅
-  - `config/parameter_presets/`：`YOLO_RING_BASE.yaml`、`YOLO_RING_SAFE_S028.yaml`、`YOLO_FORK_BASE.yaml`，以及进阶梯度 `ring_opt4_20261127/` 与 `fork_teammate_exp_20261127/`
+  - `config/parameter_presets/`：`YOLO_RING_STEP2_YAW165.yaml`、`YOLO_RING_BASE.yaml`、`YOLO_RING_SAFE_S028.yaml`、`YOLO_FORK_BASE.yaml`、复赛 `RB_S070*` / `RB_S078*NOCUT` / `S_060*`，以及 Ring 进阶档 `ring_opt4_20261127/`
 - `src/camera`、`src/yolov8`、`yolo`：相机节点、BPU YOLOv8 推理节点与 `.bin` 权重库（`v3_yolov8n` / `v5_yolov8s` / `mod1`）
 - `src/scripts`：`deploy_to_car.sh`、`build_on_car.sh`、`start_line_following.sh`、`record_bag.sh`、`analyze_bag.py`
 - `tests`：不依赖 ROS 运行时的纯 C++17 / Python 单元测试与 YAML-C++ 参数一致性校验

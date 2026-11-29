@@ -41,7 +41,8 @@ colcon build --packages-select line_follower --cmake-args -DCMAKE_BUILD_TYPE=Rel
 echo "=== [3/3] 校验可执行文件与统一预设 ==="
 LIB_DIR="$ROOT/src/line_follow_ws/install/line_follower/lib/line_follower"
 CFG_DIR="$ROOT/src/line_follow_ws/install/line_follower/share/line_follower/config/parameter_presets"
-for bin in line_follower_node detection_turn_controller cmd_mux_node start_toggle_node; do
+for bin in line_follower_node detection_turn_controller cmd_mux_node start_toggle_node \
+  fork_semifinal_line_follower_node fork_semifinal_detection_turn_controller fork_semifinal_cmd_mux_node; do
   [[ -x "$LIB_DIR/$bin" ]] || { echo "缺少编译产物：$LIB_DIR/$bin" >&2; exit 1; }
 done
 for yaml_file in "$CFG_DIR/YOLO_RING_BASE.yaml" "$CFG_DIR/YOLO_FORK_BASE.yaml"; do

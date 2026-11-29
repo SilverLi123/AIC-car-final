@@ -89,11 +89,15 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
     def test_cpp_files_have_balanced_delimiters(self) -> None:
         files = [
             PKG_DIR / "include" / "line_follower" / "line_follower_node.hpp",
+            PKG_DIR / "include" / "line_follower" / "fork_semifinal_line_follower_node.hpp",
             PKG_DIR / "include" / "line_follower" / "passable_gap_guidance.hpp",
             PKG_DIR / "include" / "line_follower" / "red_lat_accel_limiter.hpp",
             PKG_DIR / "src" / "line_follower_node.cpp",
+            PKG_DIR / "src" / "fork_semifinal_line_follower_node.cpp",
             PKG_DIR / "src" / "detection_turn_controller.cpp",
+            PKG_DIR / "src" / "fork_semifinal_detection_turn_controller.cpp",
             PKG_DIR / "src" / "cmd_mux_node.cpp",
+            PKG_DIR / "src" / "fork_semifinal_cmd_mux_node.cpp",
         ]
         pairs = {"(": ")", "{": "}", "[": "]"}
         closing = {v: k for k, v in pairs.items()}
@@ -110,13 +114,21 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
 
     def test_cmake_and_launch_wiring(self) -> None:
         cmake = (PKG_DIR / "CMakeLists.txt").read_text(encoding="utf-8")
-        m = re.search(
-            r"ament_target_dependencies\(\s*detection_turn_controller(.*?)\)",
-            cmake,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(m)
-        self.assertIn("std_msgs", m.group(1))
+        for target in ("detection_turn_controller", "fork_semifinal_detection_turn_controller"):
+            m = re.search(
+                rf"ament_target_dependencies\(\s*{target}(.*?)\)",
+                cmake,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(m, f"Missing ament_target_dependencies for {target}")
+            self.assertIn("std_msgs", m.group(1))
+
+        for bin_name in (
+            "fork_semifinal_line_follower_node",
+            "fork_semifinal_detection_turn_controller",
+            "fork_semifinal_cmd_mux_node",
+        ):
+            self.assertIn(bin_name, cmake)
 
         launch_txt = (
             PKG_DIR / "launch" / "line_follower_with_detection.launch.py"
@@ -124,19 +136,34 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
         self.assertIn("avoid_cmd_topic", launch_txt)
         self.assertIn("avoid_topic", launch_txt)
 
+        fork_det_launch = (
+            PKG_DIR / "launch" / "line_follower_fork_semifinal_with_detection.launch.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("fork_semifinal_line_follower_node", fork_det_launch)
+        self.assertIn("fork_semifinal_detection_turn_controller", fork_det_launch)
+        self.assertIn("fork_semifinal_cmd_mux_node", fork_det_launch)
+        self.assertNotIn("avoid_cmd_topic", fork_det_launch)
+
+        fork_launch = (
+            PKG_DIR / "launch" / "line_follower_fork_semifinal.launch.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("fork_semifinal_line_follower_node", fork_launch)
+
     def test_line_follower_get_parameter_all_declared(self) -> None:
-        lf_cpp = (PKG_DIR / "src" / "line_follower_node.cpp").read_text(encoding="utf-8")
-        declared = _infer_declared_cpp_types(lf_cpp)
-        used = set(re.findall(r'this->get_parameter\(\s*"([^"]+)"\s*\)', lf_cpp))
-        missing = sorted(used - set(declared))
-        self.assertEqual(missing, [], f"Undeclared get_parameter keys: {missing}")
+        for fname in ("line_follower_node.cpp", "fork_semifinal_line_follower_node.cpp"):
+            lf_cpp = (PKG_DIR / "src" / fname).read_text(encoding="utf-8")
+            declared = _infer_declared_cpp_types(lf_cpp)
+            used = set(re.findall(r'this->get_parameter\(\s*"([^"]+)"\s*\)', lf_cpp))
+            missing = sorted(used - set(declared))
+            self.assertEqual(missing, [], f"{fname}: Undeclared get_parameter keys: {missing}")
 
         # Ensure regressive 5a6e8bb logic is permanently absent
-        self.assertNotIn("hold_clipped_cone", lf_cpp)
-        self.assertNotIn("edge_clipped", lf_cpp)
+        ring_cpp = (PKG_DIR / "src" / "line_follower_node.cpp").read_text(encoding="utf-8")
+        self.assertNotIn("hold_clipped_cone", ring_cpp)
+        self.assertNotIn("edge_clipped", ring_cpp)
 
     def test_all_active_presets_match_declared_node_parameters(self) -> None:
-        node_declared = {
+        ring_node_declared = {
             "line_follower_node": _infer_declared_cpp_types(
                 (PKG_DIR / "src" / "line_follower_node.cpp").read_text(encoding="utf-8")
             ),
@@ -147,18 +174,35 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
                 (PKG_DIR / "src" / "cmd_mux_node.cpp").read_text(encoding="utf-8")
             ),
         }
+        fork_node_declared = {
+            "line_follower_node": _infer_declared_cpp_types(
+                (PKG_DIR / "src" / "fork_semifinal_line_follower_node.cpp").read_text(encoding="utf-8")
+            ),
+            "detection_turn_controller": _infer_declared_cpp_types(
+                (PKG_DIR / "src" / "fork_semifinal_detection_turn_controller.cpp").read_text(encoding="utf-8")
+            ),
+            "cmd_mux_node": _infer_declared_cpp_types(
+                (PKG_DIR / "src" / "fork_semifinal_cmd_mux_node.cpp").read_text(encoding="utf-8")
+            ),
+        }
 
-        yaml_files = sorted(PRESETS_DIR.rglob("YOLO_*.yaml"))
-        self.assertGreaterEqual(len(yaml_files), 18)
+        ring_yamls = sorted(PRESETS_DIR.rglob("YOLO_RING_*.yaml"))
+        self.assertGreaterEqual(len(ring_yamls), 11)
+        fork_yamls = sorted(
+            [p for p in PRESETS_DIR.rglob("YOLO_FORK_*.yaml")]
+            + [p for p in PRESETS_DIR.glob("RB_S*.yaml")]
+            + [p for p in PRESETS_DIR.glob("S_060*.yaml")]
+        )
+        self.assertGreaterEqual(len(fork_yamls), 6)
 
-        for ypath in yaml_files:
+        for ypath in ring_yamls:
             with self.subTest(preset=str(ypath.relative_to(PRESETS_DIR))):
                 data = _load_yaml(ypath)
                 self.assertIn("line_follower_node", data)
                 self.assertIn("detection_turn_controller", data)
                 self.assertIn("cmd_mux_node", data)
 
-                for node_name, decl_map in node_declared.items():
+                for node_name, decl_map in ring_node_declared.items():
                     params = data[node_name]["ros__parameters"]
                     for key, val in params.items():
                         self.assertIn(
@@ -172,12 +216,38 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
                         )
 
                 lf = data["line_follower_node"]["ros__parameters"]
-                if ypath.name.startswith("YOLO_RING_"):
-                    self.assertFalse(lf.get("enable_tjunction_merge", False))
-                    self.assertFalse(lf.get("enable_passable_gap_red_avoid", False))
-                elif ypath.name.startswith("YOLO_FORK_"):
-                    self.assertTrue(lf.get("enable_tjunction_merge", False))
-                    self.assertTrue(lf.get("enable_passable_gap_red_avoid", False))
+                self.assertFalse(lf.get("enable_tjunction_merge", False))
+                self.assertFalse(lf.get("enable_passable_gap_red_avoid", False))
+
+        for ypath in fork_yamls:
+            with self.subTest(preset=str(ypath.relative_to(PRESETS_DIR))):
+                data = _load_yaml(ypath)
+                self.assertIn("line_follower_node", data)
+                self.assertIn("detection_turn_controller", data)
+                self.assertIn("cmd_mux_node", data)
+
+                for node_name, decl_map in fork_node_declared.items():
+                    params = data[node_name]["ros__parameters"]
+                    for key, val in params.items():
+                        self.assertIn(
+                            key,
+                            decl_map,
+                            f"{ypath.name}: {node_name}.{key} is not declared in fork_semifinal C++",
+                        )
+                        self.assertTrue(
+                            _is_yaml_value_compatible(val, decl_map[key]),
+                            f"{ypath.name}: {node_name}.{key}={val!r} incompatible with C++ {decl_map[key]}",
+                        )
+
+                lf = data["line_follower_node"]["ros__parameters"]
+                dtc = data["detection_turn_controller"]["ros__parameters"]
+                for removed in (
+                    "enable_tjunction_merge",
+                    "enable_red_zone_cluster",
+                    "enable_passable_gap_red_avoid",
+                ):
+                    self.assertNotIn(removed, lf)
+                self.assertNotIn("dual_track_hold_time", dtc)
 
     def test_canonical_ring_and_fork_base_invariants(self) -> None:
         ring_base = _load_yaml(PRESETS_DIR / "YOLO_RING_BASE.yaml")
@@ -193,15 +263,14 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
         fork_base = _load_yaml(PRESETS_DIR / "YOLO_FORK_BASE.yaml")
         lf_fork = fork_base["line_follower_node"]["ros__parameters"]
         dtc_fork = fork_base["detection_turn_controller"]["ros__parameters"]
-        self.assertAlmostEqual(lf_fork["target_speed"], 0.28)
-        self.assertAlmostEqual(lf_fork["roi_top_ratio"], 0.65)
-        self.assertAlmostEqual(lf_fork["tjunction_min_arm_dist"], 0.75)
-        self.assertEqual(lf_fork["tjunction_min_full_rows"], 80)
-        self.assertAlmostEqual(lf_fork["tjunction_min_duration"], 1.30)
-        self.assertTrue(lf_fork["enable_tjunction_merge"])
-        self.assertTrue(lf_fork["enable_passable_gap_red_avoid"])
-        self.assertAlmostEqual(dtc_fork["min_winner_conf"], 0.55)
-        self.assertFalse(dtc_fork.get("enable_inlane_centering", False))
+        self.assertAlmostEqual(lf_fork["target_speed"], 0.70)
+        self.assertAlmostEqual(lf_fork["roi_top_ratio"], 0.62)
+        self.assertAlmostEqual(lf_fork["kp"], 2.45)
+        self.assertTrue(lf_fork["enable_curve_preview_steering"])
+        self.assertTrue(lf_fork["enable_soft_red_avoidance"])
+        self.assertTrue(lf_fork["enable_reverse_brake"])
+        self.assertEqual(lf_fork["yellow_permanent_count"], 4)
+        self.assertEqual(dtc_fork["frame_window"], 2)
 
     def test_launcher_lists_canonical_bases_first_and_discovers_models(self) -> None:
         ring_out = subprocess.check_output(
@@ -221,6 +290,9 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
         )
         self.assertRegex(ring_out, r"1\)\s+\[默认推荐基线\]\s+YOLO_RING_BASE\.yaml")
         self.assertRegex(fork_out, r"1\)\s+\[默认推荐基线\]\s+YOLO_FORK_BASE\.yaml")
+        self.assertIn("RB_S078_083_R040_P050_Y005_CURVE_PREVIEW_F050_RC026_NOCUT.yaml", fork_out)
+        self.assertIn("RB_S070_070_R040_P050_Y005_CURVE_PREVIEW_F050_RC026.yaml", fork_out)
+        self.assertNotIn("YOLO_FORK_EXP", fork_out)
         self.assertIn("best_modified_yolov8.bin", models_out)
         self.assertIn("best_modified_yolov8_v3.bin", models_out)
         self.assertIn("best_modified_yolov8s_v5.bin", models_out)

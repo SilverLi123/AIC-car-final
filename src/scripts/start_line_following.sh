@@ -416,6 +416,9 @@ preset_priority_rank() {
   case "$base" in
     YOLO_RING_BASE.yaml|YOLO_FORK_BASE.yaml) printf '01\n' ;;
     YOLO_RING_SAFE_*) printf '03\n' ;;
+    RB_S078_*NOCUT*) printf '04\n' ;;
+    RB_S070_*CURVE_PREVIEW*) printf '05\n' ;;
+    S_060_*) printf '08\n' ;;
     YOLO_FORK_EXP*) printf '05\n' ;;
     YOLO_RING_OPT4_*|YOLO_FORK_OPT4_*) printf '10\n' ;;
     YOLO_RING_OPT3_*|YOLO_FORK_OPT3_*) printf '20\n' ;;
@@ -432,6 +435,9 @@ preset_tag_label() {
   case "$base" in
     YOLO_RING_BASE.yaml|YOLO_FORK_BASE.yaml) printf '[默认推荐基线] ' ;;
     YOLO_RING_SAFE_*) printf '[稳健热身]     ' ;;
+    RB_S078_*NOCUT*) printf '[复赛提速]     ' ;;
+    RB_S070_*CURVE_PREVIEW*) printf '[复赛基线]     ' ;;
+    S_060_*) printf '[复赛降速]     ' ;;
     YOLO_FORK_EXP*) printf '[Fork 进阶]    ' ;;
     YOLO_RING_OPT4_*) printf '[OPT4 环岛]    ' ;;
     YOLO_FORK_OPT4_*) printf '[OPT4 岔路]    ' ;;
@@ -537,8 +543,8 @@ if [[ -n "$PARAMS" ]]; then
   PARAMS="$(resolve_params "$PARAMS")" || { echo "找不到参数 YAML：$PARAMS" >&2; exit 2; }
   if [[ -z "$MAP" ]]; then
     case "$(basename "$PARAMS")" in
-      YOLO_RING*) MAP="ring" ;;
-      YOLO_FORK*) MAP="fork" ;;
+      YOLO_RING*|RB_FORK85_*K255*) MAP="ring" ;;
+      YOLO_FORK*|RB_S*|S_060*) MAP="fork" ;;
     esac
   fi
   if [[ -n "$MAP" ]]; then
@@ -640,16 +646,45 @@ fi
 [[ -x "$LINE_WS/install/line_follower/lib/line_follower/start_toggle_node" ]] || {
   echo "找不到 start_toggle_node，请先构建 line_follower。" >&2; exit 1;
 }
+USE_FORK_SEMIFINAL=false
+if [[ "$MAP" == "fork" && -z "$FINISH_HEADING_CALIBRATION" ]]; then
+  USE_FORK_SEMIFINAL=true
+fi
+
 [[ -f "$CAMERA_DIR/camera.py" ]] || { echo "找不到相机脚本：$CAMERA_DIR/camera.py" >&2; exit 1; }
 if [[ "$START_YOLO" == true ]]; then
   [[ -f "$YOLO_DIR/bpu_yolov8_node.py" ]] || { echo "找不到 YOLO 节点" >&2; exit 1; }
-  [[ -f "$LINE_WS/install/line_follower/share/line_follower/launch/line_follower_with_detection.launch.py" ]] || {
-    echo "找不到 line_follower_with_detection.launch.py" >&2; exit 1;
-  }
+  if [[ "$USE_FORK_SEMIFINAL" == true ]]; then
+    [[ -x "$LINE_WS/install/line_follower/lib/line_follower/fork_semifinal_line_follower_node" ]] || {
+      echo "找不到 fork_semifinal_line_follower_node，请先编译 line_follower。" >&2; exit 1;
+    }
+    [[ -x "$LINE_WS/install/line_follower/lib/line_follower/fork_semifinal_detection_turn_controller" ]] || {
+      echo "找不到 fork_semifinal_detection_turn_controller，请先编译 line_follower。" >&2; exit 1;
+    }
+    [[ -x "$LINE_WS/install/line_follower/lib/line_follower/fork_semifinal_cmd_mux_node" ]] || {
+      echo "找不到 fork_semifinal_cmd_mux_node，请先编译 line_follower。" >&2; exit 1;
+    }
+    [[ -f "$LINE_WS/install/line_follower/share/line_follower/launch/line_follower_fork_semifinal_with_detection.launch.py" ]] || {
+      echo "找不到 line_follower_fork_semifinal_with_detection.launch.py" >&2; exit 1;
+    }
+  else
+    [[ -f "$LINE_WS/install/line_follower/share/line_follower/launch/line_follower_with_detection.launch.py" ]] || {
+      echo "找不到 line_follower_with_detection.launch.py" >&2; exit 1;
+    }
+  fi
 else
-  [[ -f "$LINE_WS/install/line_follower/share/line_follower/launch/line_follower.launch.py" ]] || {
-    echo "找不到 line_follower.launch.py" >&2; exit 1;
-  }
+  if [[ "$USE_FORK_SEMIFINAL" == true ]]; then
+    [[ -x "$LINE_WS/install/line_follower/lib/line_follower/fork_semifinal_line_follower_node" ]] || {
+      echo "找不到 fork_semifinal_line_follower_node，请先编译 line_follower。" >&2; exit 1;
+    }
+    [[ -f "$LINE_WS/install/line_follower/share/line_follower/launch/line_follower_fork_semifinal.launch.py" ]] || {
+      echo "找不到 line_follower_fork_semifinal.launch.py" >&2; exit 1;
+    }
+  else
+    [[ -f "$LINE_WS/install/line_follower/share/line_follower/launch/line_follower.launch.py" ]] || {
+      echo "找不到 line_follower.launch.py" >&2; exit 1;
+    }
+  fi
 fi
 if [[ "$SKIP_CHASSIS" == false ]]; then
   [[ -f "$CAR_WS/install/setup.bash" ]] || { echo "请先构建 car_ws" >&2; exit 1; }
@@ -783,6 +818,12 @@ if [[ -n "$FINISH_HEADING_CALIBRATION" ]]; then
     "calibration_file:=$FINISH_HEADING_CALIBRATION" \
     "enable_finish_heading:=true" \
     "use_yolo:=$START_YOLO"
+elif [[ "$USE_FORK_SEMIFINAL" == true ]]; then
+  if [[ "$START_YOLO" == true ]]; then
+    spawn follower "$LINE_WS" ros2 launch line_follower line_follower_fork_semifinal_with_detection.launch.py "params_file:=$PARAMS"
+  else
+    spawn follower "$LINE_WS" ros2 launch line_follower line_follower_fork_semifinal.launch.py "params_file:=$PARAMS"
+  fi
 elif [[ "$START_YOLO" == true ]]; then
   spawn follower "$LINE_WS" ros2 launch line_follower line_follower_with_detection.launch.py "params_file:=$PARAMS"
 else

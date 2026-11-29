@@ -74,7 +74,41 @@ ament_target_dependencies(start_toggle_node
   std_msgs
 )
 
+add_library(${PROJECT_NAME}_fork_semifinal_core
+  src/fork_semifinal_line_follower_node.cpp
+)
+ament_target_dependencies(${PROJECT_NAME}_fork_semifinal_core
+  rclcpp
+  sensor_msgs
+  geometry_msgs
+  nav_msgs
+  cv_bridge
+  image_transport
+  OpenCV
+  std_msgs
+  ai_msgs
+)
+
+add_executable(fork_semifinal_line_follower_node src/fork_semifinal_main.cpp)
+target_link_libraries(fork_semifinal_line_follower_node ${PROJECT_NAME}_fork_semifinal_core)
+
+add_executable(fork_semifinal_detection_turn_controller src/fork_semifinal_detection_turn_controller.cpp)
+ament_target_dependencies(fork_semifinal_detection_turn_controller
+  rclcpp
+  ai_msgs
+  geometry_msgs
+  std_msgs
+)
+
+add_executable(fork_semifinal_cmd_mux_node src/fork_semifinal_cmd_mux_node.cpp)
+ament_target_dependencies(fork_semifinal_cmd_mux_node
+  rclcpp
+  geometry_msgs
+)
+
 install(TARGETS ${PROJECT_NAME}_core line_follower_node
+  DESTINATION lib/${PROJECT_NAME})
+install(TARGETS ${PROJECT_NAME}_fork_semifinal_core fork_semifinal_line_follower_node
   DESTINATION lib/${PROJECT_NAME})
 install(TARGETS detection_listener
   DESTINATION lib/${PROJECT_NAME})
@@ -82,7 +116,11 @@ install(TARGETS image_resizer_node
   DESTINATION lib/${PROJECT_NAME})
 install(TARGETS detection_turn_controller
   DESTINATION lib/${PROJECT_NAME})
+install(TARGETS fork_semifinal_detection_turn_controller
+  DESTINATION lib/${PROJECT_NAME})
 install(TARGETS cmd_mux_node
+  DESTINATION lib/${PROJECT_NAME})
+install(TARGETS fork_semifinal_cmd_mux_node
   DESTINATION lib/${PROJECT_NAME})
 install(TARGETS start_toggle_node
   DESTINATION lib/${PROJECT_NAME})
