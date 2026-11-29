@@ -31,7 +31,7 @@ temp_view.txt
 /docs/tech_doc_2026aic/
 /RDK_X5_模型离线测试步骤.md
 
-# Large intermediate YOLO weights & redundant model builds (keep v3 & v5 .bin tracked)
+# Large intermediate YOLO weights & redundant model builds (keep v3/v5/v6 .bin tracked)
 yolo/**/*.pt
 yolo/**/*.log
 yolo/v0_orig_11m/

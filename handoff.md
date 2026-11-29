@@ -6,7 +6,7 @@
 - **本次最新改动（在昨晚已验证 `dbe9784` 基础上仅更新终点判停，其余双图控制逻辑保持不变）**：
   1. **彻底移除“按黄线条数直接永停”逻辑**，默认全局开启 **两层视觉终点永停**（`enable_visual_finish_stop` 默认 `true`）：每条黄线均先进入 `yellow_stop_duration` 临停，仅由“第 1 层黄线后水平收口黑条 + 第 2 层蓝底白字 `END`（连续 3 帧）”触发 `permanent_stop_`；内部 `yellow_line_detection_count_` 仅保留给岔路 `┤` T-merge 解锁与日志统计。
   2. 保留昨晚已验证的 `dbe9784` 全部环岛改进（弯道红锥 `left_bounded` / `right_bounded` FOV 边界保护、`use_image_center_ref`、`YOLO_RING_STEP2_YAW165.yaml` `yellow_stop_duration: 1.0`），`YOLO_RING_BASE.yaml` 与 `YOLO_FORK_BASE.yaml` 均未改动。
-- **主力 YOLO 模型**：[`yolo/v3_yolov8n/best_modified_yolov8_v3.bin`](yolo/v3_yolov8n/best_modified_yolov8_v3.bin)（`3.5 MB`, `md5:3cec559b`，环岛实测圈速与旋转数字表现略优于 `v5`）；备选 [`yolo/v5_yolov8s/best_modified_yolov8s_v5.bin`](yolo/v5_yolov8s/best_modified_yolov8s_v5.bin)（`11 MB`, `md5:bd98b8b5`）
+- **主力 YOLO 模型**：[`yolo/v3_yolov8n/best_modified_yolov8_v3.bin`](yolo/v3_yolov8n/best_modified_yolov8_v3.bin)（`3.5 MB`, `md5:3cec559b`，环岛实测圈速与旋转数字表现略优于 `v5`）；备选 [`yolo/v5_yolov8s/best_modified_yolov8s_v5.bin`](yolo/v5_yolov8s/best_modified_yolov8s_v5.bin)（`11 MB`, `md5:bd98b8b5`）；**新增待实测主力候选** [`yolo/v6_yolov8s/best_modified_yolov8s_v6.bin`](yolo/v6_yolov8s/best_modified_yolov8s_v6.bin)（`11 MB`, `md5:063ccc26`, FP32 6 头 `mAP@0.5=0.9543`、真圆盘旋转 `0.9940`、`Inverted-6 91.7%`，待上车重点对照环岛第 2/4 组旋转数字与岔路表现）
 - **校验与车端说明**：
   - 7 组 C++17 单测（43 项）与本机/车端 Python 一致性校验全部通过；
   - 当前车端 `/home/sunrise/aic_car_v2_20261126` 正在测试 **`exp/fork-fix-20261129`**（含急弯红锥与首组数字可选开关），如需切回纯净 `main`，执行 `deploy_to_car.sh` 即可；

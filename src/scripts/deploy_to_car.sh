@@ -60,7 +60,7 @@ if [[ "$DRY_RUN" == true ]]; then
   echo "  - $LOCAL_LF -> $REMOTE_DIR/src/line_follow_ws/src/line_follower"
   echo "  - $LOCAL_SCRIPTS -> $REMOTE_DIR/src/scripts"
   echo "  - $LOCAL_YOLO & mod1 .bin -> $REMOTE_DIR/src/yolov8/"
-  echo "  - yolo/ (v3/v5 .bin + README.md) -> $REMOTE_DIR/yolo/"
+  echo "  - yolo/ (v3/v5/v6 .bin + README.md) -> $REMOTE_DIR/yolo/"
   echo "  - README.md & handoff.md -> $REMOTE_DIR/"
   exit 0
 fi
@@ -130,6 +130,7 @@ if [[ "$USE_RSYNC" == true ]]; then
       --include 'README.md' \
       --include 'v3_yolov8n/' --include 'v3_yolov8n/*.bin' \
       --include 'v5_yolov8s/' --include 'v5_yolov8s/*.bin' --include 'v5_yolov8s/*.json' \
+      --include 'v6_yolov8s/' --include 'v6_yolov8s/*.bin' --include 'v6_yolov8s/*.json' \
       --exclude '*' \
       "$ROOT/yolo/" "$HOST:$REMOTE_DIR/yolo/"
   fi

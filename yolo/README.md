@@ -9,8 +9,21 @@
 | `v2_yolov8n` | `best_modified_yolov8_v2.bin` | YOLOv8n 纯 INT8 BPU | 3.5M | `b75634e65ea7249f74a431db56b1d79e` | 仅合成+空赛道背景训练（`finals_val mAP@0.5=0.6075`、`62.9 FPS`；真场地缺实景样本） | 历史可用基线 |
 | `v2_yolov8n` | `best_modified_yolov8_v2_int16.bin` | YOLOv8n `kl`+部分`int16` | 3.6M | `7e4a45717da88f3b903319aba72b583a` | 实验性 `int16` 检出头版本（实测 `mAP@0.5` 跌至 `0.3956`、倒置 `6` 归零） | 已废弃 |
 | `v3_yolov8n` | `best_modified_yolov8_v3.bin` | YOLOv8n 纯 INT8 BPU | 3.5M | `3cec559bc8b2b0970aeb5384427fd68e` | `v2` + 单圈真包 `final_030`（119 帧）+ 1800 合成（`finals_val mAP@0.5=0.6207`、`59.8 FPS`；缺右斜角 `1`） | 上一版实测模型 |
-| `v5_yolov8s` | `best_modified_yolov8s_v5.bin` | **YOLOv8s 纯 INT8 BPU** | 11M | `bd98b8b5baedd286826e783ce233a5d3` | 全部 22 个真车录包人工清洗统一整圆标框（`601 train` 4× 过采样，~67% 真图 + `1200` 合成回放；100% BPU 算子，6 头余弦相似度 `0.9897–0.9999`） | **最新主推版（待上车实测）** |
-| `v5_yolov8s` | `best_yolov8s_v5.pt` | YOLOv8s FP32 PyTorch | 21M | `340ef7ea92281aea94eb5be59c2419e6` | `v5` Colab T4 训练 `best.pt` 原权重 | 云端导出源权重 |
+| `v5_yolov8s` | `best_modified_yolov8s_v5.bin` | **YOLOv8s 纯 INT8 BPU** | 11M | `bd98b8b5baedd286826e783ce233a5d3` | 全部 22 个真车录包人工清洗统一整圆标框（`601 train` 4× 过采样，~67% 真图 + `1200` 合成回放；RDK X5 `43.2 FPS`、`mAP@0.5=0.9887`） | 上一版实机模型 |
+| `v5_yolov8s` | `best_yolov8s_v5.pt` | YOLOv8s FP32 PyTorch | 21M | `340ef7ea92281aea94eb5be59c2419e6` | `v5` Colab 训练 `best.pt` 原权重 | 云端导出源权重 |
+| `v6_yolov8s` | `best_modified_yolov8s_v6.bin` | **YOLOv8s 纯 INT8 BPU** | 11M | `063ccc2683240fa545a8fea91630cfda` | 真贴纸 360° 透视重贴(`1200`) + SVHN/MNIST/USPS手写体/同款蓝盘(`2400`) + 真图 2×(`1202`)；100% BPU，FP32 `mAP@0.5=0.9543` | **最新主推版（本地已就绪）** |
+| `v6_yolov8s` | `best_yolov8s_v6.pt` | YOLOv8s FP32 PyTorch | 21M | `68ac828894c7cd51ab944ec0b256d637` | `v6` Colab L4 训练 `best.pt` 原权重 | 云端导出源权重 |
+
+## `v6_yolov8s` 评测与量化摘要
+
+- **FP32 6 头 ONNX 离线评测（`v6_yolov8s/eval_fp32.json`，611 张验证图）**：
+  - 总计：`mAP@0.5 = 0.9543`、`mAP@0.5:0.95 = 0.9379`、`P = 0.9361`、`R = 0.9967`、`HardNeg FPPI = 0.0000 (0/70)`、`Inverted-6 = 44/48 (91.7%)`
+  - 分项 `mAP@0.5`：日间真场 `0.9875`、夜间真场 `0.9809`、真圆盘旋转 `0.9940`、手写体 `0.9468`、同款蓝盘 `3/6` `0.9246`、标准 `0.9797`、彩色旋转 `0.8892`、SVHN `0.7903`
+  - 各类 `AP@0.5`：`1: 0.9452`, `2: 0.9741`, `3: 0.9429`, `4: 0.9813`, `5: 0.9550`, `6: 0.9457`, `7: 0.9235`, `8: 0.9668`
+- **纯 INT8 PTQ 6 头输出余弦相似度（`v6_yolov8s/hb_mapper.log`）**：
+  - `cls_8`: `0.996470` | `reg_8`: `0.983779`
+  - `cls_16`: `0.984011` | `reg_16`: `0.971523`
+  - `cls_32`: `0.999959` | `reg_32`: `0.996044`
 
 ## `v5_yolov8s` 评测与量化摘要
 
