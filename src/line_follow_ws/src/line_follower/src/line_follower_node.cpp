@@ -200,7 +200,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("yellow_stop_duration", 1.0);
   this->declare_parameter("yellow_permanent_count", 5);
   this->declare_parameter("yellow_clear_frames", 10);
-  this->declare_parameter("enable_visual_finish_stop", false);
+  this->declare_parameter("enable_visual_finish_stop", true);
   this->declare_parameter("finish_black_bar_min_cov", 0.52);
   this->declare_parameter("finish_end_blue_min_ratio", 0.45);
   this->declare_parameter("finish_end_min_blobs", 2);
@@ -1048,25 +1048,18 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
 
       RCLCPP_INFO(
         this->get_logger(),
-        "New yellow line detected! Count: %d/%d",
-        yellow_line_detection_count_,
-        yellow_permanent_count_);
+        "New yellow line detected! Count: %d (visual finish stop only; count-based stop disabled)",
+        yellow_line_detection_count_);
 
-      if (yellow_line_detection_count_ >= yellow_permanent_count_) {
-        permanent_stop_ = true;
-        yellow_line_stop_active_ = false;
+      // 已移除“按黄线条数直接永停”的逻辑：每条黄线均先进入临停，
+      // 仅由下方两层视觉终点检测（收口黑条 + 蓝底白字 END）触发 permanent_stop_。
+      // yellow_line_detection_count_ 仅保留用于岔路 ┤ T-merge 解锁与日志统计。
+      yellow_line_stop_active_ = true;
 
-        RCLCPP_INFO(
-          this->get_logger(),
-          "Final yellow line detected. Permanent stop activated.");
-      } else {
-        yellow_line_stop_active_ = true;
-
-        RCLCPP_INFO(
-          this->get_logger(),
-          "Temporary yellow stop activated for %.2f s.",
-          yellow_stop_duration_);
-      }
+      RCLCPP_INFO(
+        this->get_logger(),
+        "Temporary yellow stop activated for %.2f s.",
+        yellow_stop_duration_);
     }
   } else if (yellow_line_latched_) {
     yellow_clear_frames_++;

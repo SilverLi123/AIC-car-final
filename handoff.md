@@ -1,18 +1,16 @@
-# Handoff（2026-11-28 22:20）
+# Handoff（2026-11-29 10:50）
 
 ## 1. 当前基线状态
 
-- **仓库主分支**：`origin/main`（最新功能提交 `dbe9784`，单套双图统一工作区 `src/line_follow_ws/src/line_follower/`；只读备份 `origin/baseline/dual-20261126` 保持 `6a1303d` 勿动）
-- **本次已验证入库改动（`dbe9784`）**：
-  1. 环岛专属（`!passable_gap_enabled`）弯道红锥 `left_bounded` / `right_bounded` FOV 边界保护与 `stale_dead_end_latch` 释放，消除贴边裁切导致的 `one_side_dead_end` 反方向翻转撞锥；
-  2. 可选开关 `enable_visual_finish_stop`（默认 `false`）两层视觉终点永停（Layer 1 黄线后水平收口黑条 + Layer 2 蓝色 `END` 垫白字连通域与横跳变，黄线停顿期 + 过黄线里程/时间双阶段门控），决赛不再依赖固定黄线次数；
-  3. 可选开关 `use_image_center_ref`（默认 `false`），数字接管 `/cmd_vel_detection` 后以画面中心 `0.50` 作为参考；
-  4. 新增环岛验证预设 [`YOLO_RING_STEP2_YAW165.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_STEP2_YAW165.yaml)（保持实车验证的 `yellow_stop_duration: 1.0`；`YOLO_RING_BASE.yaml` 与 `YOLO_FORK_BASE.yaml` 均未改动）。
+- **仓库主分支**：`origin/main`（单套双图统一工作区 `src/line_follow_ws/src/line_follower/`；只读备份 `origin/baseline/dual-20261126` 保持 `6a1303d` 勿动；岔路急弯红锥/首组数字实验分支已独立存档至 **`origin/exp/fork-fix-20261129`**，不污染 `main`）
+- **本次最新改动（在昨晚已验证 `dbe9784` 基础上仅更新终点判停，其余双图控制逻辑保持不变）**：
+  1. **彻底移除“按黄线条数直接永停”逻辑**，默认全局开启 **两层视觉终点永停**（`enable_visual_finish_stop` 默认 `true`）：每条黄线均先进入 `yellow_stop_duration` 临停，仅由“第 1 层黄线后水平收口黑条 + 第 2 层蓝底白字 `END`（连续 3 帧）”触发 `permanent_stop_`；内部 `yellow_line_detection_count_` 仅保留给岔路 `┤` T-merge 解锁与日志统计。
+  2. 保留昨晚已验证的 `dbe9784` 全部环岛改进（弯道红锥 `left_bounded` / `right_bounded` FOV 边界保护、`use_image_center_ref`、`YOLO_RING_STEP2_YAW165.yaml` `yellow_stop_duration: 1.0`），`YOLO_RING_BASE.yaml` 与 `YOLO_FORK_BASE.yaml` 均未改动。
 - **主力 YOLO 模型**：[`yolo/v3_yolov8n/best_modified_yolov8_v3.bin`](yolo/v3_yolov8n/best_modified_yolov8_v3.bin)（`3.5 MB`, `md5:3cec559b`，环岛实测圈速与旋转数字表现略优于 `v5`）；备选 [`yolo/v5_yolov8s/best_modified_yolov8s_v5.bin`](yolo/v5_yolov8s/best_modified_yolov8s_v5.bin)（`11 MB`, `md5:bd98b8b5`）
-- **校验与车端同步提醒**：
-  - RDK X5 实机 `python3 -m unittest discover -s tests -p "test_*.py"` **31/31 通过**；
-  - 车端 `/home/sunrise/aic_car_v2_20261126` 里的 `YOLO_RING_STEP2_YAW165.yaml` 曾临时试改为 `yellow_stop_duration: 0.5`，下次开机上车前请先执行 `deploy_to_car.sh` 同步 `origin/main`（恢复为已验证的 `1.0`）；
-  - 车端另留有独立的 11-26 17:21 岔路回退工作区 `/home/sunrise/aic_car_fork_1126_1721`（原版 `v2` 模型 `md5:b75634e6`，`yellow_stop_duration: 1.0`，已于 `Nov 28 19:50` 重新 Release 编译）。
+- **校验与车端说明**：
+  - 7 组 C++17 单测（43 项）与本机/车端 Python 一致性校验全部通过；
+  - 当前车端 `/home/sunrise/aic_car_v2_20261126` 正在测试 **`exp/fork-fix-20261129`**（含急弯红锥与首组数字可选开关），如需切回纯净 `main`，执行 `deploy_to_car.sh` 即可；
+  - 车端另留有独立的 11-26 17:21 岔路回退工作区 `/home/sunrise/aic_car_fork_1126_1721`（原版 `v2` 模型 `md5:b75634e6`，`yellow_stop_duration: 1.0`）。
 
 ---
 
