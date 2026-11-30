@@ -415,11 +415,15 @@ preset_priority_rank() {
   base="$(basename "$1")"
   case "$base" in
     YOLO_RING_BASE.yaml|YOLO_FORK_BASE.yaml) printf '01\n' ;;
-    YOLO_RING_SAFE_*) printf '03\n' ;;
+    YOLO_RING_S060_HOLD060_DIGIT_PASS_CONE_K20_PRE038_Y020.yaml) printf '02\n' ;;
+    YOLO_FORK_EXP_RINGSTYLE_S045.yaml) printf '02\n' ;;
+    YOLO_RING_STEP2_YAW165.yaml) printf '03\n' ;;
+    YOLO_FORK_EXP_RINGSTYLE_S036.yaml) printf '03\n' ;;
+    YOLO_RING_SAFE_*) printf '04\n' ;;
     RB_S078_*NOCUT*) printf '04\n' ;;
     RB_S070_*CURVE_PREVIEW*) printf '05\n' ;;
+    YOLO_FORK_EXP*) printf '06\n' ;;
     S_060_*) printf '08\n' ;;
-    YOLO_FORK_EXP*) printf '05\n' ;;
     YOLO_RING_OPT4_*|YOLO_FORK_OPT4_*) printf '10\n' ;;
     YOLO_RING_OPT3_*|YOLO_FORK_OPT3_*) printf '20\n' ;;
     YOLO_*) printf '30\n' ;;
@@ -434,6 +438,10 @@ preset_tag_label() {
   base="$(basename "$1")"
   case "$base" in
     YOLO_RING_BASE.yaml|YOLO_FORK_BASE.yaml) printf '[默认推荐基线] ' ;;
+    YOLO_RING_S060_HOLD060_DIGIT_PASS_CONE_K20_PRE038_Y020.yaml) printf '[Ring S060实测] ' ;;
+    YOLO_FORK_EXP_RINGSTYLE_S045.yaml) printf '[Fork S045实测] ' ;;
+    YOLO_RING_STEP2_YAW165.yaml) printf '[Ring S052实测] ' ;;
+    YOLO_FORK_EXP_RINGSTYLE_S036.yaml) printf '[Fork S036稳健] ' ;;
     YOLO_RING_SAFE_*) printf '[稳健热身]     ' ;;
     RB_S078_*NOCUT*) printf '[复赛提速]     ' ;;
     RB_S070_*CURVE_PREVIEW*) printf '[复赛基线]     ' ;;
@@ -648,7 +656,12 @@ fi
 }
 USE_FORK_SEMIFINAL=false
 if [[ "$MAP" == "fork" && -z "$FINISH_HEADING_CALIBRATION" ]]; then
-  USE_FORK_SEMIFINAL=true
+  # Unified Fork presets (e.g. YOLO_FORK_EXP_RINGSTYLE_S045.yaml / YOLO_FORK_P1_NOLINE.yaml)
+  # declare enable_tjunction_merge / avoid_cmd_topic and run on the unified line_follower nodes.
+  # Semifinal fallback presets (YOLO_FORK_BASE.yaml / RB_S* / S_060*) run on fork_semifinal_* nodes.
+  if ! grep -Eq '^[[:space:]]*(enable_tjunction_merge|avoid_cmd_topic)[[:space:]]*:' "$PARAMS"; then
+    USE_FORK_SEMIFINAL=true
+  fi
 fi
 
 [[ -f "$CAMERA_DIR/camera.py" ]] || { echo "找不到相机脚本：$CAMERA_DIR/camera.py" >&2; exit 1; }

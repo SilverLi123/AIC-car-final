@@ -187,6 +187,8 @@ private:
 
   bool yellow_line_stop_active_{false};
   int yellow_line_detection_count_{0};
+  double yellow_last_dist_m_{-10.0};
+  bool yellow_last_dist_valid_{false};
   bool permanent_stop_{false};
   rclcpp::Time yellow_line_detection_time_;
 
@@ -197,6 +199,7 @@ private:
   double finish_black_bar_min_cov_{0.52};
   double finish_end_blue_min_ratio_{0.45};
   int finish_end_min_blobs_{2};
+  int finish_end_min_height_{12};
   int finish_end_min_transitions_{6};
   int finish_confirm_frames_{3};
   double finish_post_yellow_dist_{1.0};
@@ -265,6 +268,12 @@ private:
   double tjunction_merge_yaw_{1.35};
   double tjunction_min_duration_{0.85};
   double tjunction_max_duration_{2.35};
+  double tjunction_top_dark_min_{0.75};
+  double tjunction_upper_road_max_{0.42};
+  double tjunction_exit_upper_road_min_{0.28};
+  double tjunction_max_arm_dist_{0.0};
+  int tjunction_confirm_frames_{1};
+  bool tjunction_adaptive_handoff_{false};
 
   bool tjunction_armed_{false};
   bool tjunction_active_{false};
@@ -274,6 +283,7 @@ private:
   rclcpp::Time tjunction_start_time_;
   int tjunction_narrow_frames_{0};
   int tjunction_wall_confirm_{0};
+  int tjunction_armed_yellow_count_{-1};
 
   bool last_red_overlay_valid_{false};
   cv::Point2d last_red_center_img_{0.0, 0.0};
@@ -292,6 +302,16 @@ private:
   double curve_preview_last_yaw_rate_{0.0};
   rclcpp::Time curve_preview_last_time_;
 
+  // Opt-in post-yellow curve profile (e.g. Fork post-Y3 big hairpin + final right bend only)
+  bool enable_post_yellow_curve_profile_{false};
+  int post_yellow_curve_start_count_{3};
+  double post_yellow_curve_kp_{3.45};
+  double post_yellow_sharp_curve_threshold_{0.26};
+  double post_yellow_sharp_curve_speed_{0.10};
+  double post_yellow_base_far_weight_{0.24};
+  double post_yellow_max_far_weight_{0.48};
+  bool post_yellow_curve_logged_{false};
+
   // OPT1/OPT4 red-avoidance slew & release hold state
   bool red_slew_initialized_{false};
   double red_slew_last_yaw_{0.0};
@@ -300,6 +320,8 @@ private:
   rclcpp::Time red_last_active_time_;
 
   bool start_enabled_{false};
+  bool pause_time_valid_{false};
+  rclcpp::Time pause_start_time_;
   TrackState last_state_{TrackState::LOST};
   rclcpp::Time last_detection_time_;
 

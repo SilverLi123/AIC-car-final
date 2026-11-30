@@ -43,10 +43,12 @@ def _infer_declared_cpp_types(cpp_text: str) -> dict[str, str]:
     declared: dict[str, str] = {}
 
     typed_pat = re.compile(
-        r'declare_parameter<\s*([^>]+?)\s*>\(\s*"([^"]+)"\s*,'
+        r'declare_parameter<\s*([^()]+?)\s*>\(\s*"([^"]+)"\s*,'
     )
     for ctype, name in typed_pat.findall(cpp_text):
-        if "bool" in ctype:
+        if "vector" in ctype:
+            declared[name] = "list"
+        elif "bool" in ctype:
             declared[name] = "bool"
         elif "int" in ctype:
             declared[name] = "int"
@@ -82,6 +84,8 @@ def _is_yaml_value_compatible(val: object, cpp_type: str) -> bool:
         return isinstance(val, (int, float)) and not isinstance(val, bool)
     if cpp_type == "string":
         return isinstance(val, str)
+    if cpp_type == "list":
+        return isinstance(val, list)
     return False
 
 
@@ -92,6 +96,7 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
             PKG_DIR / "include" / "line_follower" / "fork_semifinal_line_follower_node.hpp",
             PKG_DIR / "include" / "line_follower" / "passable_gap_guidance.hpp",
             PKG_DIR / "include" / "line_follower" / "red_lat_accel_limiter.hpp",
+            PKG_DIR / "include" / "line_follower" / "ring_digit_pass.hpp",
             PKG_DIR / "src" / "line_follower_node.cpp",
             PKG_DIR / "src" / "fork_semifinal_line_follower_node.cpp",
             PKG_DIR / "src" / "detection_turn_controller.cpp",
@@ -226,28 +231,35 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
                 self.assertIn("detection_turn_controller", data)
                 self.assertIn("cmd_mux_node", data)
 
-                for node_name, decl_map in fork_node_declared.items():
+                lf = data["line_follower_node"]["ros__parameters"]
+                dtc = data["detection_turn_controller"]["ros__parameters"]
+                is_unified_fork = (
+                    "enable_tjunction_merge" in lf or "avoid_cmd_topic" in lf
+                )
+                target_declared = ring_node_declared if is_unified_fork else fork_node_declared
+                target_label = "unified C++" if is_unified_fork else "fork_semifinal C++"
+
+                for node_name, decl_map in target_declared.items():
                     params = data[node_name]["ros__parameters"]
                     for key, val in params.items():
                         self.assertIn(
                             key,
                             decl_map,
-                            f"{ypath.name}: {node_name}.{key} is not declared in fork_semifinal C++",
+                            f"{ypath.name}: {node_name}.{key} is not declared in {target_label}",
                         )
                         self.assertTrue(
                             _is_yaml_value_compatible(val, decl_map[key]),
                             f"{ypath.name}: {node_name}.{key}={val!r} incompatible with C++ {decl_map[key]}",
                         )
 
-                lf = data["line_follower_node"]["ros__parameters"]
-                dtc = data["detection_turn_controller"]["ros__parameters"]
-                for removed in (
-                    "enable_tjunction_merge",
-                    "enable_red_zone_cluster",
-                    "enable_passable_gap_red_avoid",
-                ):
-                    self.assertNotIn(removed, lf)
-                self.assertNotIn("dual_track_hold_time", dtc)
+                if not is_unified_fork:
+                    for removed in (
+                        "enable_tjunction_merge",
+                        "enable_red_zone_cluster",
+                        "enable_passable_gap_red_avoid",
+                    ):
+                        self.assertNotIn(removed, lf)
+                    self.assertNotIn("dual_track_hold_time", dtc)
 
     def test_canonical_ring_and_fork_base_invariants(self) -> None:
         ring_base = _load_yaml(PRESETS_DIR / "YOLO_RING_BASE.yaml")
@@ -290,12 +302,14 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
         )
         self.assertRegex(ring_out, r"1\)\s+\[默认推荐基线\]\s+YOLO_RING_BASE\.yaml")
         self.assertRegex(fork_out, r"1\)\s+\[默认推荐基线\]\s+YOLO_FORK_BASE\.yaml")
+        self.assertIn("YOLO_RING_S060_HOLD060_DIGIT_PASS_CONE_K20_PRE038_Y020.yaml", ring_out)
+        self.assertIn("YOLO_FORK_EXP_RINGSTYLE_S045.yaml", fork_out)
         self.assertIn("RB_S078_083_R040_P050_Y005_CURVE_PREVIEW_F050_RC026_NOCUT.yaml", fork_out)
         self.assertIn("RB_S070_070_R040_P050_Y005_CURVE_PREVIEW_F050_RC026.yaml", fork_out)
-        self.assertNotIn("YOLO_FORK_EXP", fork_out)
         self.assertIn("best_modified_yolov8.bin", models_out)
         self.assertIn("best_modified_yolov8_v3.bin", models_out)
         self.assertIn("best_modified_yolov8s_v5.bin", models_out)
+        self.assertIn("best_modified_yolov8s_v7_frombase.bin", models_out)
 
 
 if __name__ == "__main__":

@@ -4,16 +4,24 @@
 #include <cctype>
 #include <cmath>
 #include <deque>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <ai_msgs/msg/perception_targets.hpp>
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/twist.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
+
+#include "line_follower/ring_digit_pass.hpp"
+
+namespace ring_digit = line_follower::ring_digit;
 
 namespace
 {
@@ -84,6 +92,10 @@ public:
     inlane_rollover_hold_ = std::clamp(this->declare_parameter<double>("inlane_rollover_hold", 0.95), 0.2, 1.8);
     inlane_edge_guard_ = std::clamp(this->declare_parameter<double>("inlane_edge_guard", 0.28), 0.15, 0.45);
     require_start_signal_ = this->declare_parameter<bool>("require_start_signal", true);
+    enable_ring_digit_pass_ = this->declare_parameter<bool>("enable_ring_digit_pass", false);
+    if (enable_ring_digit_pass_) {
+      configure_ring_digit_pass();
+    }
 
     line_centroid_topic_ = this->declare_parameter<std::string>(
       "line_centroid_topic", kDefaultLineCentroidTopic);
@@ -153,6 +165,7 @@ private:
     int digit{-1};
     double max_conf{0.0};
     int label_count{0};
+    int confident_label_count{0};
     double share{0.0};
     double cx{0.5};
     double cy{0.5};
@@ -160,6 +173,67 @@ private:
     bool border_ready{false};
     bool approaching{false};
   };
+
+  struct TimedOdom
+  {
+    rclcpp::Time stamp;
+    ring_digit::Pose pose;
+  };
+
+  void configure_ring_digit_pass()
+  {
+    const auto h = declare_parameter<std::vector<double>>(
+      "ring_ground_homography", std::vector<double>{});
+    if (det_frame_width_ != 640 || det_frame_height_ != 480 || h.size() != 9 ||
+      !std::all_of(h.begin(), h.end(), [](double x) {return std::isfinite(x);}) ||
+      std::abs(h[0]) < 1e-8)
+    {
+      throw std::invalid_argument("Ring digit pass needs a valid 640x480 ground homography");
+    }
+    std::copy(h.begin(), h.end(), ring_ground_.h.begin());
+    ring_front_offset_ = declare_parameter<double>("ring_front_offset_m", 0.155);
+    ring_rear_offset_ = declare_parameter<double>("ring_rear_offset_m", 0.069657);
+    ring_far_edge_padding_ = declare_parameter<double>("ring_far_edge_padding_m", 0.05);
+    if (!(ring_front_offset_ > 0.0 && ring_front_offset_ < 0.5 &&
+      ring_rear_offset_ > 0.0 && ring_rear_offset_ < 0.5 &&
+      ring_far_edge_padding_ >= 0.02 && ring_far_edge_padding_ < 0.15) ||
+      !ring_ground_.project(320.0, 370.0))
+    {
+      throw std::invalid_argument("Ring digit pass ground calibration is invalid");
+    }
+    ring_pass_speed_ = std::clamp(declare_parameter<double>("ring_digit_pass_speed", 0.22), 0.12, 0.28);
+    ring_roll_lock_sec_ = std::clamp(
+      declare_parameter<double>("ring_digit_roll_lock_sec", 0.30), 0.10, 0.60);
+    const auto odom_topic = declare_parameter<std::string>("ring_digit_odom_topic", "/odom");
+    ring_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+      odom_topic, rclcpp::SensorDataQoS(), [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
+        const rclcpp::Time stamp(msg->header.stamp);
+        const auto & p = msg->pose.pose.position;
+        const auto & q = msg->pose.pose.orientation;
+        const double norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+        if (stamp.nanoseconds() <= 0 || !std::isfinite(p.x) || !std::isfinite(p.y) ||
+          !(norm > 0.9 && norm < 1.1))
+        {
+          return;
+        }
+        const double yaw = std::atan2(2.0 * (q.w*q.z + q.x*q.y), 1.0 - 2.0 * (q.y*q.y + q.z*q.z));
+        if (!ring_odom_.empty()) {
+          const auto & prev = ring_odom_.back();
+          const double dt = (stamp - prev.stamp).seconds();
+          if (dt <= 0.0) {
+            return;
+          }
+          if (dt > 0.30 || std::hypot(p.x - prev.pose.x, p.y - prev.pose.y) > 0.04 + 1.5 * dt) {
+            end_ring_pass("odom discontinuity");
+            ring_odom_.clear();
+          }
+        }
+        ring_odom_.push_back({stamp, {p.x, p.y, yaw}});
+        while (ring_odom_.size() > 32) {
+          ring_odom_.pop_front();
+        }
+      });
+  }
 
   static int parse_digit_label(const std::string & label)
   {
@@ -205,6 +279,8 @@ private:
     start_enabled_ = new_state;
     clear_tracks();
     if (!start_enabled_) {
+      end_ring_pass("manual pause");
+      ring_seen_first_yellow_ = false;
       turning_ = false;
       inlane_centering_active_ = false;
       inlane_rollover_active_ = false;
@@ -232,6 +308,10 @@ private:
     if (s == "yellow_line_detected") {
       // 黄线触发：闭锁并在黄停期间清空数字轨迹，防止停车静止阶段积累远处误检或终点 END 字母。
       yellow_stopped_ = true;
+      if (start_enabled_) {
+        ring_seen_first_yellow_ = true;
+      }
+      end_ring_pass("yellow stop");
       clear_tracks();
       turning_ = false;
       inlane_centering_active_ = false;
@@ -253,10 +333,12 @@ private:
     double border_margin_x,
     double border_early,
     double min_normal_dy_travel,
-    int min_border_obs)
+    int min_border_obs,
+    double min_vote_confidence)
   {
     std::array<double, 9> scores{};
     std::array<int, 9> counts{};
+    std::array<int, 9> confident_counts{};
     std::array<double, 9> max_confs{};
     double total_w = 0.0;
 
@@ -278,6 +360,7 @@ private:
       const double w = w_rec * w_zone * w_edge * std::pow(std::max(0.05, o.conf), 2.0);
       scores[o.digit] += w;
       counts[o.digit] += 1;
+      confident_counts[o.digit] += (o.conf >= min_vote_confidence);
       max_confs[o.digit] = std::max(max_confs[o.digit], o.conf);
       total_w += w;
     }
@@ -302,6 +385,7 @@ private:
     ev.digit = best_d;
     ev.max_conf = max_confs[best_d];
     ev.label_count = counts[best_d];
+    ev.confident_label_count = confident_counts[best_d];
     ev.share = (total_w > 1e-9) ? (best_score / total_w) : 0.0;
     ev.cx = tr.cx;
     ev.cy = tr.cy;
@@ -341,6 +425,24 @@ private:
       return;
     }
 
+    if (enable_ring_digit_pass_) {
+      // On Ring the first pair is physically beyond the opening stop line.
+      if (!ring_seen_first_yellow_) {
+        return;
+      }
+      const rclcpp::Time stamp(msg->header.stamp);
+      if (stamp.nanoseconds() <= 0 || (now - stamp).seconds() > 0.22 ||
+        (stamp - now).seconds() > 0.02 ||
+        (ring_last_detection_stamp_.nanoseconds() > 0 && stamp <= ring_last_detection_stamp_))
+      {
+        return;
+      }
+      ring_last_detection_stamp_ = stamp;
+    }
+    if (ring_pass_active_) {
+      update_ring_target(*msg, now);
+      return;
+    }
     if (turning_) {
       // 仅对车道内并排数字启用闭环居中 + 滚压直行（岔口 border-early 保持原版开环不变）
       if (inlane_centering_active_ && now < turning_end_time_) {
@@ -541,6 +643,7 @@ private:
     const double eff_y_tol = std::max(0.025, y_align_tolerance_);
 
     std::vector<TrackEval> ready;
+    std::vector<ring_digit::Candidate> ring_candidates;
     std::vector<TrackEval> pair_early_candidates;
     bool has_approaching_other = false;
     double max_ready_y = 0.0;
@@ -552,8 +655,18 @@ private:
       }
       const TrackEval ev = evaluate_track(
         tr, y_ref, eff_y_tol, cross_below_margin_, border_margin_x_, border_early_margin_,
-        min_normal_dy_travel_, min_border_obs_);
+        min_normal_dy_travel_, min_border_obs_, min_winner_conf_);
       if (ev.digit < 0) {
+        continue;
+      }
+      if (enable_ring_digit_pass_) {
+        if ((now - tr.last_t).seconds() <= 0.14 &&
+          ev.cy >= 0.50 && ev.cy <= y_ref + cross_below_margin_ &&
+          tr.first_cy <= y_ref + 0.08 && tr.max_cy - tr.first_cy >= 0.012)
+        {
+          ring_candidates.push_back({
+            ev.digit, ev.cx, ev.cy, ev.max_conf, ev.share, ev.confident_label_count});
+        }
         continue;
       }
       if (ev.crossed || ev.border_ready) {
@@ -576,6 +689,27 @@ private:
       {
         pair_early_candidates.push_back(ev);
       }
+    }
+
+    if (enable_ring_digit_pass_) {
+      const int index = ring_digit::choose(ring_candidates, y_ref);
+      if (index >= 0 && ring_odom_fresh(now)) {
+        const auto & winner = ring_candidates[static_cast<std::size_t>(index)];
+        ring_pass_active_ = true;
+        ring_selected_digit_ = winner.digit;
+        ring_target_x_ = winner.cx;
+        ring_target_y_ = winner.cy;
+        ring_target_stamp_ = rclcpp::Time(msg->header.stamp);
+        ring_last_seen_ = now;
+        ring_deadline_ = now + rclcpp::Duration::from_seconds(3.4);
+        ring_aligned_frames_ = 0;
+        ring_target_rate_ = 0.0;
+        set_ring_approach(winner.cx * 640.0, winner.cy * 480.0);
+        clear_tracks();
+        RCLCPP_INFO(get_logger(), "[ring digit selected] digit=%d cx=%.3f cy=%.3f",
+          winner.digit, winner.cx, winner.cy);
+      }
+      return;
     }
 
     if (ready.empty() && pair_early_candidates.size() >= 2) {
@@ -704,8 +838,168 @@ private:
       ((winner.border_ready && !winner.crossed) ? ", border-early" : ""));
   }
 
+  bool ring_odom_fresh(const rclcpp::Time & now) const
+  {
+    if (ring_odom_.empty()) {
+      return false;
+    }
+    const double age = (now - ring_odom_.back().stamp).seconds();
+    return age >= -0.02 && age <= 0.22;
+  }
+
+  void end_ring_pass(const char * reason)
+  {
+    if (!ring_pass_active_) {
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "[ring digit incomplete] digit=%d reason=%s",
+      ring_selected_digit_, reason);
+    ring_pass_active_ = false;
+    ring_crossing_.reset();
+    turn_cooldown_until_ = this->now() + rclcpp::Duration::from_seconds(0.40);
+  }
+
+  void set_ring_approach(double u, double v)
+  {
+    // In the surveyed homography, the car centerline is the locus h[0..2] * [u,v,1] = 0.
+    const double center_u = -(ring_ground_.h[1] * v + ring_ground_.h[2]) / ring_ground_.h[0];
+    const double error = (u - center_u) / 640.0;
+    const double steer_error = v >= 0.60 * 480.0 ?
+      ring_digit::damped_error(error, ring_target_rate_) : error;
+    ring_cmd_.linear.x = ring_pass_speed_;
+    ring_cmd_.angular.z = std::clamp(
+      turn_direction_sign_ * steer_error * 4.5, -max_yaw_rate_, max_yaw_rate_);
+  }
+
+  void update_ring_target(
+    const ai_msgs::msg::PerceptionTargets & msg, const rclcpp::Time & now)
+  {
+    const rclcpp::Time stamp(msg.header.stamp);
+    if (ring_crossing_ || stamp <= ring_target_stamp_ || stamp.nanoseconds() <= 0 ||
+      stamp > now + rclcpp::Duration::from_seconds(0.02) ||
+      (now - stamp).seconds() > 0.22)
+    {
+      return;
+    }
+    double best = std::numeric_limits<double>::infinity();
+    double runner_up = best;
+    const ai_msgs::msg::Roi * match = nullptr;
+    double u = 0.0;
+    double v = 0.0;
+    for (const auto & target : msg.targets) {
+      for (const auto & roi : target.rois) {
+        const auto & r = roi.rect;
+        if (roi.confidence < conf_threshold_ || parse_digit_label(roi.type) < 0 ||
+          r.width <= 0 || r.height <= 0 || r.x_offset < 4 || r.x_offset + r.width > 636)
+        {
+          continue;
+        }
+        const double x = r.x_offset + r.width * 0.5;
+        const double y = r.y_offset + r.height * 0.5;
+        const double error = ring_digit::pixel_match_error(
+          x / 640.0, y / 480.0, ring_target_x_, ring_target_y_);
+        if (error < best) {
+          runner_up = best;
+          best = error;
+          match = &roi;
+          u = x;
+          v = y;
+        } else {
+          runner_up = std::min(runner_up, error);
+        }
+      }
+    }
+    if (!match || runner_up - best < 0.015) {
+      ring_aligned_frames_ = 0;
+      return;
+    }
+
+    // Association follows the locked physical marker even if the class prediction flickers.
+    const double dt = (stamp - ring_target_stamp_).seconds();
+    const double rate = (u / 640.0 - ring_target_x_) / dt;
+    ring_target_rate_ = 0.55 * ring_target_rate_ + 0.45 * std::clamp(rate, -1.2, 1.2);
+    ring_target_x_ = u / 640.0;
+    ring_target_y_ = v / 480.0;
+    ring_target_stamp_ = stamp;
+    ring_last_seen_ = now;
+    set_ring_approach(u, v);
+    const auto center = ring_ground_.project(u, v);
+    const auto far_edge = ring_ground_.project(u, match->rect.y_offset);
+    if (!center || !far_edge || !ring_digit::ready_to_roll(v / 480.0, *center)) {
+      ring_aligned_frames_ = 0;
+      return;
+    }
+    if (++ring_aligned_frames_ < 2) {
+      return;
+    }
+    const auto pose = std::min_element(ring_odom_.begin(), ring_odom_.end(),
+      [&stamp](const TimedOdom & a, const TimedOdom & b) {
+        return std::abs((a.stamp - stamp).seconds()) < std::abs((b.stamp - stamp).seconds());
+      });
+    if (pose == ring_odom_.end() || std::abs((pose->stamp - stamp).seconds()) > 0.065) {
+      return;
+    }
+
+    const double goal = far_edge->forward + ring_front_offset_ + ring_far_edge_padding_;
+    ring_crossing_ = ring_digit::Clearance{pose->pose, goal, ring_rear_offset_};
+    ring_roll_started_ = now;
+    ring_roll_handed_off_ = false;
+    ring_cmd_.angular.z = 0.0;
+    RCLCPP_INFO(get_logger(), "[ring digit rolling] digit=%d rear_travel_m=%.3f",
+      ring_selected_digit_, goal + ring_rear_offset_);
+  }
+
+  void tick_ring_pass(const rclcpp::Time & now)
+  {
+    if (now >= ring_deadline_ || !ring_odom_fresh(now)) {
+      end_ring_pass(now >= ring_deadline_ ? "timeout" : "odom stale");
+      return;
+    }
+    if ((!ring_crossing_ || !ring_roll_handed_off_) &&
+      ((now - last_centroid_time_).seconds() > centroid_timeout_ ||
+      std::abs(last_centroid_norm_x_ - 0.50) > inlane_edge_guard_))
+    {
+      end_ring_pass("lane boundary or centroid stale");
+      return;
+    }
+    if (ring_crossing_) {
+      const auto result = ring_crossing_->check(ring_odom_.back().pose);
+      if (result == ring_digit::Crossing::off_course) {
+        end_ring_pass("left crossing corridor");
+        return;
+      }
+      if (result == ring_digit::Crossing::complete) {
+        RCLCPP_INFO(get_logger(), "[ring digit complete] digit=%d rear crossed by odom",
+          ring_selected_digit_);
+        ring_pass_active_ = false;
+        ring_crossing_.reset();
+        turn_cooldown_until_ = now + rclcpp::Duration::from_seconds(turn_cooldown_);
+        return;
+      }
+      if (ring_roll_handed_off_) {
+        return;
+      }
+      const double lock_age = (now - ring_roll_started_).seconds();
+      if (lock_age >= ring_roll_lock_sec_) {
+        // Release the steering channel while continuing rear-axle verification.
+        ring_roll_handed_off_ = true;
+        RCLCPP_INFO(get_logger(), "[ring digit handoff] digit=%d lock=%.3fs; verifying odom",
+          ring_selected_digit_, lock_age);
+        return;
+      }
+    } else if ((now - ring_last_seen_).seconds() > (ring_target_y_ >= 0.76 ? 0.12 : 0.22)) {
+      end_ring_pass("target lost before alignment");
+      return;
+    }
+    cmd_pub_->publish(ring_cmd_);
+  }
+
   void on_timer()
   {
+    if (ring_pass_active_) {
+      tick_ring_pass(this->now());
+      return;
+    }
     if (!turning_) {
       return;
     }
@@ -784,6 +1078,31 @@ private:
   double last_centroid_norm_x_{0.5};
   double last_centroid_norm_y_{0.6458};
   rclcpp::Time last_centroid_time_{0, 0, RCL_ROS_TIME};
+
+  bool enable_ring_digit_pass_{false};
+  bool ring_seen_first_yellow_{false};
+  ring_digit::GroundProjection ring_ground_{{}, 236.342, 438.130, 0.10, 0.65};
+  double ring_front_offset_{0.155};
+  double ring_rear_offset_{0.069657};
+  double ring_far_edge_padding_{0.05};
+  double ring_pass_speed_{0.22};
+  double ring_roll_lock_sec_{0.30};
+  std::deque<TimedOdom> ring_odom_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ring_odom_sub_;
+  bool ring_pass_active_{false};
+  int ring_selected_digit_{0};
+  int ring_aligned_frames_{0};
+  double ring_target_x_{0.0};
+  double ring_target_y_{0.0};
+  double ring_target_rate_{0.0};
+  rclcpp::Time ring_last_detection_stamp_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time ring_target_stamp_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time ring_last_seen_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time ring_deadline_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time ring_roll_started_{0, 0, RCL_ROS_TIME};
+  bool ring_roll_handed_off_{false};
+  geometry_msgs::msg::Twist ring_cmd_;
+  std::optional<ring_digit::Clearance> ring_crossing_;
 
   // ROS interfaces
   rclcpp::Subscription<ai_msgs::msg::PerceptionTargets>::SharedPtr detection_sub_;

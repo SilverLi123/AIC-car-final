@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -24,6 +25,8 @@ public:
       this->declare_parameter<std::string>("high_topic", "/cmd_vel_detection");
     high_timeout_ =
       this->declare_parameter<double>("high_timeout", 0.12);
+    high_avoid_blend_weight_ = std::clamp(
+      this->declare_parameter<double>("high_avoid_blend_weight", 0.0), 0.0, 0.8);
 
     low_topic_ =
       this->declare_parameter<std::string>("low_topic", "/cmd_vel_follower");
@@ -68,9 +71,9 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "Cmd mux (4-level): stop='%s'(%.2fs) > avoid='%s'(%.2fs) > high='%s'(%.2fs) > "
-      "low='%s' -> output='%s'",
-      stop_topic_.c_str(), stop_timeout_,
+      "Cmd mux: stop='%s'(%.2fs) > avoid/high blend=%.2f > avoid='%s'(%.2fs) > "
+      "high='%s'(%.2fs) > low='%s' -> output='%s'",
+      stop_topic_.c_str(), stop_timeout_, high_avoid_blend_weight_,
       avoid_topic_.c_str(), avoid_timeout_,
       high_topic_.c_str(), high_timeout_,
       low_topic_.c_str(), output_topic_.c_str());
@@ -101,44 +104,51 @@ private:
     publish(msg);
   }
 
-  // 第二优先级：近距红障避让 / T-merge 安全接管（由 line_follower_node 内部统一仲裁后发出）
+  // Update the active source and publish the current arbitration result.
   void avoid_callback(const geometry_msgs::msg::Twist::SharedPtr msg)
   {
-    const auto now = this->now();
-    if (stop_active(now)) {
-      publish_value(last_stop_msg_);
-      return;
-    }
     last_avoid_msg_ = *msg;
-    last_avoid_time_ = now;
+    last_avoid_time_ = this->now();
     has_avoid_ = true;
-    publish(msg);
+    publish_selected(last_avoid_time_);
   }
 
-  // 第三优先级：YOLO 数字选路转向
   void high_callback(const geometry_msgs::msg::Twist::SharedPtr msg)
   {
-    const auto now = this->now();
-    if (stop_active(now)) {
-      publish_value(last_stop_msg_);
-      return;
-    }
-    if (avoid_active(now)) {
-      publish_value(last_avoid_msg_);
-      return;
-    }
     last_high_msg_ = *msg;
-    last_high_time_ = now;
+    last_high_time_ = this->now();
     has_high_ = true;
-    publish(msg);
+    publish_selected(last_high_time_);
   }
 
-  // 第四优先级：普通巡线
   void low_callback(const geometry_msgs::msg::Twist::SharedPtr msg)
   {
-    const auto now = this->now();
+    publish_selected(this->now(), msg.get());
+  }
+
+  // During a digit pass, preserve the digit target while applying a bounded
+  // portion of the red-avoidance command. A stop command still wins outright.
+  void publish_selected(
+    const rclcpp::Time & now,
+    const geometry_msgs::msg::Twist * low_fallback = nullptr)
+  {
     if (stop_active(now)) {
       publish_value(last_stop_msg_);
+      return;
+    }
+    if (avoid_active(now) && high_active(now)) {
+      if (high_avoid_blend_weight_ > 0.0) {
+        geometry_msgs::msg::Twist combined = last_high_msg_;
+        const double high_speed = std::max(0.0, last_high_msg_.linear.x);
+        const double avoid_speed = std::max(0.0, last_avoid_msg_.linear.x);
+        combined.linear.x = std::min(high_speed, avoid_speed);
+        combined.angular.z =
+          (1.0 - high_avoid_blend_weight_) * last_high_msg_.angular.z +
+          high_avoid_blend_weight_ * last_avoid_msg_.angular.z;
+        publish_value(combined);
+      } else {
+        publish_value(last_avoid_msg_);
+      }
       return;
     }
     if (avoid_active(now)) {
@@ -149,7 +159,9 @@ private:
       publish_value(last_high_msg_);
       return;
     }
-    publish(msg);
+    if (low_fallback != nullptr) {
+      publish_value(*low_fallback);
+    }
   }
 
   void publish(const geometry_msgs::msg::Twist::SharedPtr & msg)
@@ -175,6 +187,7 @@ private:
   double stop_timeout_{0.15};
   double avoid_timeout_{0.12};
   double high_timeout_{0.12};
+  double high_avoid_blend_weight_{0.0};
 
   rclcpp::Time last_stop_time_;
   rclcpp::Time last_avoid_time_;

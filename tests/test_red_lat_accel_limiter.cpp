@@ -12,6 +12,31 @@ using line_follower::compute_red_avoid_yaw_cap;
 namespace
 {
 
+void test_cone_entry_speed_preserves_curvature()
+{
+  using line_follower::limit_red_cone_entry_speed;
+  double speed = 0.50;
+  double yaw = -0.72;
+  assert(!limit_red_cone_entry_speed(speed, yaw, 0.0));
+  assert(speed == 0.50 && yaw == -0.72);
+  assert(limit_red_cone_entry_speed(speed, yaw, 0.38));
+  assert(std::abs(speed - 0.38) < 1e-12);
+  assert(std::abs(yaw / speed - (-0.72 / 0.50)) < 1e-12);
+  assert(!limit_red_cone_entry_speed(speed, yaw, 0.39));
+  std::cout << "[PASS] test_cone_entry_speed_preserves_curvature\n";
+}
+
+void test_cone_curvature_at_creep_speed()
+{
+  using line_follower::limit_red_cone_curvature;
+  assert(std::abs(limit_red_cone_curvature(-0.40, 0.17, 2.0) + 0.34) < 1e-12);
+  assert(std::abs(limit_red_cone_curvature(0.40, 0.17, 2.0) - 0.34) < 1e-12);
+  assert(std::abs(limit_red_cone_curvature(-0.72, 0.50, 2.0) + 0.72) < 1e-12);
+  assert(limit_red_cone_curvature(0.40, 0.0, 2.0) == 0.0);
+  assert(limit_red_cone_curvature(-0.40, 0.17, 0.0) == -0.40);
+  std::cout << "[PASS] test_cone_curvature_at_creep_speed\n";
+}
+
 void test_legacy_disabled_preserves_static_cap()
 {
   RedLatAccelConfig cfg;
@@ -87,12 +112,14 @@ void test_speed_adaptive_slew_scaling_and_floor()
 
 int main()
 {
+  test_cone_entry_speed_preserves_curvature();
+  test_cone_curvature_at_creep_speed();
   test_legacy_disabled_preserves_static_cap();
   test_highspeed_entry_with_deceleration_lag();
   test_mid_deceleration_relaxes_yaw_cap();
   test_slow_tight_bend_keeps_full_authority();
   test_stale_odom_falls_back_to_cmd_speed();
   test_speed_adaptive_slew_scaling_and_floor();
-  std::cout << "ALL 6 RED LAT-ACCEL LIMITER TESTS PASSED.\n";
+  std::cout << "ALL 8 RED LAT-ACCEL LIMITER TESTS PASSED.\n";
   return 0;
 }

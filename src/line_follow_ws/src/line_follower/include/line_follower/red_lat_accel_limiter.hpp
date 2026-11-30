@@ -43,6 +43,27 @@ inline double compute_red_avoid_yaw_cap(const RedLatAccelConfig & cfg, double v_
   return std::min(base_cap, lat_cap);
 }
 
+// Slowing for a visible cone keeps the original commanded turning radius.
+inline bool limit_red_cone_entry_speed(double & speed, double & yaw_rate, double speed_limit)
+{
+  if (speed_limit <= 0.0 || speed <= speed_limit) {
+    return false;
+  }
+  yaw_rate *= speed_limit / speed;
+  speed = speed_limit;
+  return true;
+}
+
+// Ackermann curvature is yaw rate divided by forward speed.
+inline double limit_red_cone_curvature(double yaw_rate, double cmd_speed, double max_curvature)
+{
+  if (max_curvature <= 0.0) {
+    return yaw_rate;
+  }
+  const double yaw_cap = std::max(0.0, cmd_speed) * max_curvature;
+  return std::clamp(yaw_rate, -yaw_cap, yaw_cap);
+}
+
 /**
  * Scale red-avoidance yaw slew rate inversely with effective speed above the
  * reference speed so high-speed obstacle entry steers smoothly instead of whipping.

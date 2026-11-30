@@ -59,6 +59,7 @@ ament_target_dependencies(detection_turn_controller
   rclcpp
   ai_msgs
   geometry_msgs
+  nav_msgs
   std_msgs
 )
 

@@ -15,10 +15,12 @@ inline double compute_passable_gap_target_x(
   double chosen_gr,
   double normal_x,
   double frame_w,
-  bool is_red_zone)
+  bool is_red_zone,
+  double cone_margin_ratio = 0.23)
 {
   const double rw = std::max(1.0, frame_w);
-  const double margin_px = (is_red_zone ? 0.17 : 0.23) * rw;
+  const double eff_cone_margin = std::clamp(cone_margin_ratio, 0.10, 0.35);
+  const double margin_px = (is_red_zone ? 0.17 : eff_cone_margin) * rw;
   const double lo = chosen_gl + margin_px;
   const double hi = chosen_gr - margin_px;
   if (lo <= hi) {
