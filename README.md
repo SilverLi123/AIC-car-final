@@ -135,3 +135,20 @@ python3 src/scripts/analyze_bag.py --compare /mnt/aic_usb/aic_bags_YYYYMMDD/
 - `src/scripts`：`deploy_to_car.sh`、`build_on_car.sh`、`start_line_following.sh`、`record_bag.sh`、`analyze_bag.py`
 - `tests`：不依赖 ROS 运行时的纯 C++17 / Python 单元测试与 YAML-C++ 参数一致性校验
 - `docs`：赛前实车记录与档案（早期分裂脚本/预设已归档至 `docs/archive/`）
+
+---
+
+## AIC Debug Studio（离线交互式 Debug 工作台）
+
+`tools/rosbag_visualizer/` 已升级为 **AIC Debug Studio**：在开发电脑离线读取 SQLite3 / MCAP / 分片 / zstd 录包，进行统一时间轴回放、视觉重建、运动/YOLO/红障/状态机/轨迹分析、异常诊断和 Baseline vs Experiment 对比。
+
+```bash
+# macOS / Linux / WSL
+bash tools/rosbag_visualizer/start_debug_studio.sh
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File tools/rosbag_visualizer/start_debug_studio.ps1
+```
+
+启动后打开 <http://127.0.0.1:8765>。首次运行会自动安装依赖、构建前端，并在 `tools/rosbag_visualizer/sample_data/` 生成明确标记为 **SYNTHETIC** 的示例录包。原有 `render.py` MP4 渲染、CSV 导出与 CLI 功能保持不变。
+
+完整说明见 [`tools/rosbag_visualizer/README.md`](tools/rosbag_visualizer/README.md)、[`DEBUG_STUDIO_HANDOFF.md`](DEBUG_STUDIO_HANDOFF.md) 和可选遥测规范 [`tools/rosbag_visualizer/TELEMETRY_EXTENSION.md`](tools/rosbag_visualizer/TELEMETRY_EXTENSION.md)。

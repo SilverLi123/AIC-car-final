@@ -37,3 +37,9 @@ yolo/**/*.log
 yolo/v0_orig_11m/
 yolo/v1_yolov8n/
 yolo/v2_yolov8n/
+
+# AIC Debug Studio runtime artifacts
+**/node_modules/
+tools/rosbag_visualizer/.cache/
+tools/rosbag_visualizer/sample_data/
+tools/rosbag_visualizer/web/tsconfig.tsbuildinfo
