@@ -1,0 +1,97 @@
+# AIC Debug Studio anomaly rule configuration.
+# Thresholds are deliberately conservative and should be tuned per track.
+# evidence_class is fixed per rule: "confirmed" means the recorded topic proves
+# the condition; "inferred" means the analyzer estimates a risk.  Inferred
+# collision risks are NOT counted as real collisions.
+version: 1
+
+rules:
+  lost_line:
+    enabled: true
+    min_duration: 0.25
+    severity: warning
+    max_events: 40
+
+  steering_sway:
+    enabled: true
+    window: 1.5
+    min_sign_flips: 4
+    min_yaw_amplitude: 0.65
+    min_speed: 0.10
+    severity: warning
+    max_events: 20
+
+  line_cross_risk:
+    enabled: true
+    error_threshold: 0.40
+    min_speed: 0.12
+    min_duration: 0.30
+    severity: warning
+    max_events: 30
+
+  cone_collision_risk:
+    enabled: true
+    bottom_ratio_threshold: 0.82
+    min_speed: 0.05
+    min_duration: 0.10
+    severity: critical
+    max_events: 20
+
+  brake_abnormal:
+    enabled: true
+    trigger_to_stop_limit: 0.75
+    coast_limit_m: 0.28
+    min_stop_duration: 0.35
+    severity: warning
+    max_events: 20
+
+  digit_decision:
+    enabled: true
+    conflict_window: 0.80
+    low_share: 0.55
+    severity: warning
+    max_events: 20
+
+  mux_flap:
+    enabled: true
+    window: 3.0
+    min_switches: 4
+    severity: warning
+    max_events: 10
+
+  tjunction_miss:
+    enabled: true
+    after_yellow_sec: 8.0
+    severity: warning
+    max_events: 5
+
+  end_miss:
+    enabled: true
+    stopped_speed: 0.04
+    stopped_duration: 1.5
+    tail_window: 6.0
+    min_run_duration: 20.0
+    severity: critical
+    max_events: 5
+
+  camera_drop:
+    enabled: true
+    max_gap_factor: 4.0
+    absolute_gap_s: 0.60
+    min_fps: 10.0
+    severity: warning
+    max_events: 10
+
+  odom_anomaly:
+    enabled: true
+    max_gap_s: 0.50
+    max_acceleration: 8.0
+    severity: warning
+    max_events: 20
+
+  speed_tracking:
+    enabled: true
+    error_threshold: 0.35
+    min_duration: 1.0
+    severity: info
+    max_events: 20
