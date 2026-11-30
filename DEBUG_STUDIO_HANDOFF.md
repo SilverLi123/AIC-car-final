@@ -136,6 +136,7 @@ npm run build
 - `docs/debug_studio/overview.png`
 - `docs/debug_studio/motion.png`
 - `docs/debug_studio/yolo.png`
+- `docs/debug_studio/vision_grid.png`
 - `docs/debug_studio/avoidance.png`
 - `docs/debug_studio/state.png`
 - `docs/debug_studio/trajectory.png`
