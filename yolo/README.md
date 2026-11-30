@@ -11,8 +11,19 @@
 | `v3_yolov8n` | `best_modified_yolov8_v3.bin` | YOLOv8n 纯 INT8 BPU | 3.5M | `3cec559bc8b2b0970aeb5384427fd68e` | `v2` + 单圈真包 `final_030`（119 帧）+ 1800 合成（`finals_val mAP@0.5=0.6207`、`59.8 FPS`；缺右斜角 `1`） | 上一版实测模型 |
 | `v5_yolov8s` | `best_modified_yolov8s_v5.bin` | **YOLOv8s 纯 INT8 BPU** | 11M | `bd98b8b5baedd286826e783ce233a5d3` | 全部 22 个真车录包人工清洗统一整圆标框（`601 train` 4× 过采样，~67% 真图 + `1200` 合成回放；RDK X5 `43.2 FPS`、`mAP@0.5=0.9887`） | 上一版实机模型 |
 | `v5_yolov8s` | `best_yolov8s_v5.pt` | YOLOv8s FP32 PyTorch | 21M | `340ef7ea92281aea94eb5be59c2419e6` | `v5` Colab 训练 `best.pt` 原权重 | 云端导出源权重 |
-| `v6_yolov8s` | `best_modified_yolov8s_v6.bin` | **YOLOv8s 纯 INT8 BPU** | 11M | `063ccc2683240fa545a8fea91630cfda` | 真贴纸 360° 透视重贴(`1200`) + SVHN/MNIST/USPS手写体/同款蓝盘(`2400`) + 真图 2×(`1202`)；100% BPU，FP32 `mAP@0.5=0.9543` | **最新主推版（本地已就绪）** |
+| `v6_yolov8s` | `best_modified_yolov8s_v6.bin` | **YOLOv8s 纯 INT8 BPU** | 11M | `063ccc2683240fa545a8fea91630cfda` | 真贴纸 360° 透视重贴(`1200`) + SVHN/MNIST/USPS手写体/同款蓝盘(`2400`) + 真图 2×(`1202`)；100% BPU，FP32 `mAP@0.5=0.9543` | 历史版本（欠真场 `3`/`6`） |
 | `v6_yolov8s` | `best_yolov8s_v6.pt` | YOLOv8s FP32 PyTorch | 21M | `68ac828894c7cd51ab944ec0b256d637` | `v6` Colab L4 训练 `best.pt` 原权重 | 云端导出源权重 |
+| `v7_yolov8s` | `best_modified_yolov8s_v7.bin` | **YOLOv8s 纯 INT8 BPU** | 11M | `500e4fd9b834467da7624f4c7075c267` | 基于 `v6` 微调 45 ep：清洗版 `v5`(`593`)+11-29新真包(`226`,含 `3/6/横8/倒5`) + 真盘旋转(`1200`) + 手写/公开合成；FP32 新实车未见包 `201722 mAP@0.5=0.9800` | **最新微调版** |
+| `v7_frombase_yolov8s` | `best_modified_yolov8s_v7_frombase.bin` | **YOLOv8s 纯 INT8 BPU** | 11M | `61fa6b8cd69a05f43933d477629ebe66` | 基于 COCO `yolov8s.pt` Base 从头重训 100 ep：同上全清洗 819 帧真图+旋转/手写合成；FP32 `201722 mAP@0.5=0.9727`，真盘360°旋转 `0.9950`，INT8 余弦相似度最优 | **最新主推版（无历史偏差）** |
+
+## `v7` 双版本评测与量化摘要（`v7_yolov8s` vs `v7_frombase_yolov8s`）
+
+- **FP32 6 头 ONNX 离线评测（各自 `eval_fp32.json`）**：
+  - `v7_from_v6`（`v7_yolov8s`）：总计 `mAP@0.5 = 0.9376`、`mAP@0.5:0.95 = 0.9122`、`P = 0.9225`、`R = 0.9979`；新实车 `201722` `0.9800`、日间 `0.9950`、夜间 `0.9787`、真圆盘旋转 `0.9901`、手写 `0.9099`、彩色旋转 `0.9300`。
+  - `v7_from_base`（`v7_frombase_yolov8s`）：总计 `mAP@0.5 = 0.9356`、`mAP@0.5:0.95 = 0.9092`、`P = 0.9254`、`R = 0.9968`；新实车 `201722` `0.9727`、日间 `0.9950`、夜间 `0.9829`、真圆盘旋转 `0.9950`、手写 `0.9177`、深蓝 `3/6` `0.8834`。
+- **纯 INT8 PTQ 6 头输出余弦相似度（`hb_mapper_makertbin.log`）**：
+  - `v7_yolov8s`：`cls_8: 0.9960` | `reg_8: 0.9807` | `cls_16: 0.9912` | `reg_16: 0.9776` | `cls_32: 0.9996` | `reg_32: 0.9666`
+  - `v7_frombase_yolov8s`：`cls_8: 0.9970` | `reg_8: 0.9812` | `cls_16: 0.9923` | `reg_16: 0.9829` | `cls_32: 0.9999` | `reg_32: 0.9948`
 
 ## `v6_yolov8s` 评测与量化摘要
 
