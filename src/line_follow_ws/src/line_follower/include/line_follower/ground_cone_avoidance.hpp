@@ -351,6 +351,10 @@ public:
     observed_road_width_m_ = config_.nominal_road_width_m;
     last_cmd_yaw_ = 0.0;
     last_avoid_yaw_ = 0.0;
+    prev_raw_odom_valid_ = false;
+    rel_x_m_ = 0.0;
+    rel_y_m_ = 0.0;
+    rel_yaw_rad_ = 0.0;
   }
 
   GroundConeDecision step(const GroundConeInput & in)
@@ -368,15 +372,59 @@ public:
       std::clamp(in.now_sec - last_update_sec_, 0.015, 0.12) : 0.04;
     last_update_sec_ = in.now_sec;
 
-    const double cos_y = std::cos(in.odom_yaw_rad);
-    const double sin_y = std::sin(in.odom_yaw_rad);
+    // Maintain a jump-free & float32-overflow-proof local pose even if base /odom jumps on NTP sync.
+    if (in.odom_valid) {
+      const bool finite_odom =
+        std::isfinite(in.odom_x_m) && std::isfinite(in.odom_y_m) && std::isfinite(in.odom_yaw_rad);
+      const bool mag_ok =
+        finite_odom && (std::abs(in.odom_x_m) < 1e4) && (std::abs(in.odom_y_m) < 1e4);
+      if (!prev_raw_odom_valid_) {
+        prev_raw_odom_valid_ = finite_odom;
+        prev_raw_odom_x_ = in.odom_x_m;
+        prev_raw_odom_y_ = in.odom_y_m;
+        prev_raw_odom_yaw_ = finite_odom ? in.odom_yaw_rad : 0.0;
+        rel_x_m_ = mag_ok ? in.odom_x_m : 0.0;
+        rel_y_m_ = mag_ok ? in.odom_y_m : 0.0;
+        rel_yaw_rad_ = finite_odom ? in.odom_yaw_rad : 0.0;
+      } else if (finite_odom) {
+        const double raw_dx = in.odom_x_m - prev_raw_odom_x_;
+        const double raw_dy = in.odom_y_m - prev_raw_odom_y_;
+        const double raw_dyaw = in.odom_yaw_rad - prev_raw_odom_yaw_;
+        const double step_d = std::hypot(raw_dx, raw_dy);
+        const bool quantized_freeze =
+          (step_d < 1e-5) && (std::abs(in.odom_speed_mps) * dt > 0.002);
+        const bool healthy_pos = mag_ok && (step_d <= 2.5) && !quantized_freeze;
+        const bool healthy_yaw = std::abs(raw_dyaw) <= 1.2;
+
+        if (healthy_yaw) {
+          rel_yaw_rad_ += raw_dyaw;
+        } else {
+          rel_yaw_rad_ += last_cmd_yaw_ * dt;
+        }
+        if (healthy_pos) {
+          rel_x_m_ += raw_dx;
+          rel_y_m_ += raw_dy;
+        } else {
+          rel_x_m_ += in.odom_speed_mps * dt * std::cos(rel_yaw_rad_);
+          rel_y_m_ += in.odom_speed_mps * dt * std::sin(rel_yaw_rad_);
+        }
+        prev_raw_odom_x_ = in.odom_x_m;
+        prev_raw_odom_y_ = in.odom_y_m;
+        prev_raw_odom_yaw_ = in.odom_yaw_rad;
+      }
+    } else {
+      prev_raw_odom_valid_ = false;
+    }
+
+    const double cos_y = std::cos(rel_yaw_rad_);
+    const double sin_y = std::sin(rel_yaw_rad_);
     auto local_to_world = [&](double lx, double ly, double * wx, double * wy) {
-      *wx = in.odom_x_m + lx * cos_y - ly * sin_y;
-      *wy = in.odom_y_m + lx * sin_y + ly * cos_y;
+      *wx = rel_x_m_ + lx * cos_y - ly * sin_y;
+      *wy = rel_y_m_ + lx * sin_y + ly * cos_y;
     };
     auto world_to_local = [&](double wx, double wy, double * lx, double * ly) {
-      const double dx = wx - in.odom_x_m;
-      const double dy = wy - in.odom_y_m;
+      const double dx = wx - rel_x_m_;
+      const double dy = wy - rel_y_m_;
       *lx = dx * cos_y + dy * sin_y;
       *ly = -dx * sin_y + dy * cos_y;
     };
@@ -1005,6 +1053,14 @@ private:
   double last_update_sec_{-1.0};
   double last_cmd_yaw_{0.0};
   double last_avoid_yaw_{0.0};
+
+  bool prev_raw_odom_valid_{false};
+  double prev_raw_odom_x_{0.0};
+  double prev_raw_odom_y_{0.0};
+  double prev_raw_odom_yaw_{0.0};
+  double rel_x_m_{0.0};
+  double rel_y_m_{0.0};
+  double rel_yaw_rad_{0.0};
 };
 
 }  // namespace line_follower

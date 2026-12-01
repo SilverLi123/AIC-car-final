@@ -366,6 +366,68 @@ void test_outer_left_cone_in_sharp_right_curve_preserves_right_turn_yaw()
   std::cout << "[PASS] test_outer_left_cone_in_sharp_right_curve_preserves_right_turn_yaw\n";
 }
 
+void test_ntp_odom_jump_and_float32_freeze_does_not_stall_rear_clear()
+{
+  // Reproduces V4 20000101_080126 t=7.03s -> 45s: /odom position jumped to 3.945e8 m and froze at constant ULP.
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  gca.set_homography(gh);
+  GroundConeConfig cfg = make_ring_cfg();
+  cfg.max_lat_accel_mps2 = 0.50;
+  cfg.rear_clear_margin_m = 0.018;
+  gca.set_config(cfg);
+
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.35, 0.10, &u_c, &v_c);
+  ground_to_pixel(gh, 0.35, 0.25, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.35, -0.25, &u_r, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 7.0;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 8.0;
+  in.cone_right_u = u_c + 8.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_x_m = 394544704.0;
+  in.odom_y_m = 115591024.0;
+  in.odom_yaw_rad = 0.0;
+  in.odom_speed_mps = 0.55;
+  in.nominal_speed_mps = 0.55;
+  in.nominal_yaw_rps = -0.35;
+  in.line_target_valid = true;
+  in.line_target_u = 340.5;
+
+  const GroundConeDecision locked = gca.step(in);
+  assert(locked.phase == GroundConePhase::LOCKED);
+
+  // Cone leaves FOV; corrupted raw /odom stays frozen at 3.945e8 while car moves at 0.55 m/s
+  in.cone_seen = false;
+  bool reached_recovery = false;
+  double prev_x = locked.cone_x_m;
+  bool x_decreased = false;
+  for (int i = 1; i <= 35; ++i) {
+    in.now_sec = 7.0 + i * 0.04;
+    const GroundConeDecision step_d = gca.step(in);
+    if (step_d.phase == GroundConePhase::RECOVERING || step_d.phase == GroundConePhase::IDLE) {
+      reached_recovery = true;
+      break;
+    }
+    if (step_d.cone_x_m < prev_x - 0.05) {
+      x_decreased = true;
+    }
+  }
+  assert(x_decreased);
+  assert(reached_recovery);
+  std::cout << "[PASS] test_ntp_odom_jump_and_float32_freeze_does_not_stall_rear_clear\n";
+}
+
 }  // namespace
 
 int main()
@@ -376,6 +438,7 @@ int main()
   test_nominal_clearly_safe_preserves_high_pass_speed();
   test_inner_curve_left_nominal_does_not_drag_into_cone_or_bypass_lat_cap();
   test_outer_left_cone_in_sharp_right_curve_preserves_right_turn_yaw();
-  std::cout << "ALL 6 GROUND CONE AVOIDANCE TESTS PASSED.\n";
+  test_ntp_odom_jump_and_float32_freeze_does_not_stall_rear_clear();
+  std::cout << "ALL 7 GROUND CONE AVOIDANCE TESTS PASSED.\n";
   return 0;
 }
