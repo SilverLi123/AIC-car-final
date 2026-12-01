@@ -323,6 +323,49 @@ void test_inner_curve_left_nominal_does_not_drag_into_cone_or_bypass_lat_cap()
   std::cout << "[PASS] test_inner_curve_left_nominal_does_not_drag_into_cone_or_bypass_lat_cap\n";
 }
 
+void test_outer_left_cone_in_sharp_right_curve_preserves_right_turn_yaw()
+{
+  // Reproduces V3 175600 t=14.5s / t=69.5s: cone sits on outer-left (y=+0.18m) while sharp right bend
+  // asks for nominal_yaw = -1.45 rad/s. Car must NOT flatten into w ~ 0 straight ahead!
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  gca.set_homography(gh);
+  GroundConeConfig cfg = make_ring_cfg();
+  cfg.max_lat_accel_mps2 = 0.58;
+  cfg.safety_margin_m = 0.012;
+  gca.set_config(cfg);
+
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.38, 0.18, &u_c, &v_c);
+  ground_to_pixel(gh, 0.38, 0.26, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.38, -0.25, &u_r, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 14.5;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 8.0;
+  in.cone_right_u = u_c + 8.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_speed_mps = 0.42;
+  in.nominal_speed_mps = 0.40;
+  in.nominal_yaw_rps = -1.45;
+  in.line_target_valid = true;
+  in.line_target_u = 340.5 + 140.0;
+
+  const GroundConeDecision d = gca.step(in);
+  assert(d.phase == GroundConePhase::LOCKED);
+  assert(d.side == -1);
+  assert(d.yaw <= -1.05);  // preserves sharp right curve instead of driving straight
+  std::cout << "[PASS] test_outer_left_cone_in_sharp_right_curve_preserves_right_turn_yaw\n";
+}
+
 }  // namespace
 
 int main()
@@ -332,6 +375,7 @@ int main()
   test_stale_rotated_lane_edges_are_not_carried_across_cones();
   test_nominal_clearly_safe_preserves_high_pass_speed();
   test_inner_curve_left_nominal_does_not_drag_into_cone_or_bypass_lat_cap();
-  std::cout << "ALL 5 GROUND CONE AVOIDANCE TESTS PASSED.\n";
+  test_outer_left_cone_in_sharp_right_curve_preserves_right_turn_yaw();
+  std::cout << "ALL 6 GROUND CONE AVOIDANCE TESTS PASSED.\n";
   return 0;
 }

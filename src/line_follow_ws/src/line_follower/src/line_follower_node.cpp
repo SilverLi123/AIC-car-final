@@ -2061,7 +2061,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   }
 
   const bool ground_zone_or_line_busy =
-    (g_red_avoid.valid && (g_red_avoid.is_red_zone || g_red_avoid.is_red_line)) || red_turning_;
+    (soft_red_active && g_red_avoid.valid &&
+     (g_red_avoid.is_red_zone || g_red_avoid.is_red_line)) ||
+    red_turning_;
   if (enable_ground_cone_avoidance_ && !yellow_stop_now && !tjunction_active_ &&
       !ground_zone_or_line_busy)
   {
@@ -2895,6 +2897,12 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
   const auto far_run = find_band_run(far_y0, far_y1, far_reference);
   const std::optional<double> far_center =
     far_run.has_value() ? std::optional<double>(far_run->center) : std::nullopt;
+  const bool near_open_apron = near_run.has_value() &&
+    ((near_run->left <= 8 && near_run->right >= width - 9) ||
+     (static_cast<double>(near_run->width) >= static_cast<double>(width) * 0.85));
+  const bool far_open_apron = !far_run.has_value() ||
+    ((far_run->left <= 8 && far_run->right >= width - 9) ||
+     (static_cast<double>(far_run->width) >= static_cast<double>(width) * 0.85));
 
   // ============================================================
   // 9. 连续反向弯判别
@@ -3042,13 +3050,40 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
           0.0, std::abs(far_error) - std::abs(near_error));
         const double anticipation = clamp(far_lead / 0.20, 0.0, 1.0);
         far_weight += (max_far_weight - base_far_weight) * anticipation;
+        if (near_open_apron && !far_open_apron && std::abs(far_error) >= 0.08) {
+          const double apron_lead = clamp((std::abs(far_error) - 0.08) / 0.24, 0.0, 1.0);
+          far_weight = std::max(
+            far_weight,
+            max_far_weight + apron_lead * std::max(0.0, 0.86 - max_far_weight));
+        }
+      }
+
+      double eff_far_center = far_center.value();
+      double eff_far_y = 0.5 * static_cast<double>(far_y0 + far_y1);
+      if (near_open_apron && far_open_apron && std::abs(far_error) < 0.08) {
+        const int upper_y0 = static_cast<int>(static_cast<double>(roi_height) * 0.12);
+        const int upper_y1 = static_cast<int>(static_cast<double>(roi_height) * 0.34);
+        const auto upper_run = find_band_run(upper_y0, upper_y1, far_reference);
+        if (upper_run.has_value() &&
+            static_cast<double>(upper_run->width) < static_cast<double>(width) * 0.82)
+        {
+          const double upper_error =
+            clamp((upper_run->center - image_center_x) / image_center_x, -1.0, 1.0);
+          if (std::abs(upper_error) >= 0.10) {
+            const double upper_lead = clamp((std::abs(upper_error) - 0.10) / 0.28, 0.0, 1.0);
+            far_weight = std::max(
+              far_weight,
+              max_far_weight + upper_lead * std::max(0.0, 0.78 - max_far_weight));
+            eff_far_center = upper_run->center;
+            eff_far_y = 0.5 * static_cast<double>(upper_y0 + upper_y1);
+          }
+        }
       }
 
       const double near_y = 0.5 * static_cast<double>(near_y0 + near_y1);
-      const double far_y = 0.5 * static_cast<double>(far_y0 + far_y1);
       target_x = (1.0 - far_weight) * near_center.value() +
-        far_weight * far_center.value();
-      target_y = (1.0 - far_weight) * near_y + far_weight * far_y;
+        far_weight * eff_far_center;
+      target_y = (1.0 - far_weight) * near_y + far_weight * eff_far_y;
     } else if (curve_assist_enabled && g_curve_assist.reverse_curve_active) {
       // Default path is unchanged: follow near during a confirmed S transition.
       target_x = near_center.value();

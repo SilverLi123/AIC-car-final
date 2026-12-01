@@ -667,19 +667,47 @@ public:
 
     // 4) Rear-clear hold phase (cone already passed out of camera FOV, tail still passing cone).
     if (side_ != 0 && !valid_cone_meas && cone_x < config_.front_overhang_m + 0.14) {
-      phase_ = GroundConePhase::REAR_CLEAR_HOLD;
-      const double safe_lat = config_.vehicle_half_width_m + cone_radius_m_ + 0.015;
+      const double safe_lat = config_.vehicle_half_width_m + cone_radius_m_ + 0.012;
       const double lat_clearance = (side_ > 0) ? (0.0 - cone_y) : (cone_y - 0.0);
+      if (in.odom_valid && cone_x <= 0.02 && lat_clearance >= safe_lat + 0.018 &&
+          in.odom_speed_mps >= -0.02)
+      {
+        consumed_world_x_ = cone_world_x_;
+        consumed_world_y_ = cone_world_y_;
+        consumed_valid_ = true;
+        cone_world_valid_ = false;
+        last_lane_valid_ = false;
+        phase_ = GroundConePhase::RECOVERING;
+        recovery_start_sec_ = in.now_sec;
+        last_avoid_yaw_ = last_cmd_yaw_;
+        clear_votes_ = 0;
+
+        double rec_speed = in.nominal_speed_mps;
+        double rec_yaw = last_avoid_yaw_;
+        apply_yaw_and_speed_limit(
+          in.nominal_yaw_rps, in.nominal_speed_mps, dt, 1.35, in.odom_valid, in.odom_speed_mps,
+          true, false, &rec_speed, &rec_yaw);
+        out.phase = GroundConePhase::RECOVERING;
+        out.override_control = true;
+        out.side = side_;
+        out.speed = rec_speed;
+        out.yaw = rec_yaw;
+        out.rear_rel_x_m = cone_x;
+        out.reason = "rear_lat_cleared";
+        return out;
+      }
+
+      phase_ = GroundConePhase::REAR_CLEAR_HOLD;
       const double lat_margin_t = std::clamp((lat_clearance - safe_lat) / 0.05, 0.0, 1.0);
-      const double x_prog = std::clamp((0.12 - cone_x) / 0.28, 0.0, 1.0);
-      double return_allow = 0.35 + 0.35 * x_prog + 0.45 * lat_margin_t;
+      const double x_prog = std::clamp((0.12 - cone_x) / 0.25, 0.0, 1.0);
+      double return_allow = 0.45 + 0.50 * x_prog + 0.45 * lat_margin_t;
 
       const double lane_err =
         (in.line_target_valid && homography_.width > 0) ?
         (in.line_target_u / static_cast<double>(homography_.width) - 0.50) :
         0.0;
       const double edge_push = (side_ < 0) ? std::max(0.0, -lane_err) : std::max(0.0, lane_err);
-      const double edge_emerg = std::clamp((edge_push - 0.16) / 0.12, 0.0, 1.0);
+      const double edge_emerg = std::clamp((edge_push - 0.14) / 0.12, 0.0, 1.0);
       return_allow += edge_emerg * std::max(0.0, config_.max_yaw_rate_rps - return_allow);
 
       double raw_yaw = in.nominal_yaw_rps;
@@ -711,13 +739,13 @@ public:
     const double kappa_road = std::clamp(
       std::abs(in.nominal_yaw_rps) / std::max(0.15, std::abs(in.nominal_speed_mps)), 0.0, 3.5);
     const double swept_extra = std::min(
-      0.030,
-      0.38 * config_.front_overhang_m * config_.front_overhang_m * kappa_road +
-      0.25 * config_.rear_overhang_m * config_.rear_overhang_m * kappa_road);
+      0.016,
+      0.25 * config_.front_overhang_m * config_.front_overhang_m * kappa_road +
+      0.18 * config_.rear_overhang_m * config_.rear_overhang_m * kappa_road);
     const double x_cam_est = std::max(homography_.range_near_m, cone_x - config_.front_overhang_m);
     const double req_half_w =
       config_.vehicle_half_width_m + swept_extra + config_.safety_margin_m +
-      std::min(0.015, homography_.uncertainty_at(x_cam_est));
+      std::min(0.010, homography_.uncertainty_at(x_cam_est));
 
     const double left_gap = y_road_left - (cone_y + cone_radius_m_);
     const double right_gap = (cone_y - cone_radius_m_) - y_road_right;
@@ -728,7 +756,9 @@ public:
       (cone_y + cone_radius_m_ < y_road_right - 0.04) ||
       (cone_y - cone_radius_m_ > y_road_left + 0.04) ||
       (std::abs(cone_y - 0.5 * (y_road_left + y_road_right)) > 0.36);
-    if (far_outside_lane && side_ == 0) {
+    if (far_outside_lane &&
+        (side_ == 0 || (hits_ <= 3 && cone_x > config_.front_overhang_m + 0.25)))
+    {
       clear_active_tracking(false);
       phase_ = GroundConePhase::IDLE;
       out.phase = GroundConePhase::IDLE;
@@ -790,9 +820,9 @@ public:
     const double chosen_margin = (chosen_side > 0) ? left_margin : right_margin;
     const double ld = std::clamp(std::max(0.28, cone_x), 0.28, 0.65);
     const double kappa_nom = std::clamp(
-      in.nominal_yaw_rps / std::max(0.20, std::abs(in.nominal_speed_mps)), -3.5, 3.5);
-    const double y_nom_arc = std::clamp(0.5 * kappa_nom * ld * ld, -0.22, 0.22);
-    const double border_inset = config_.vehicle_half_width_m + 0.020;
+      in.nominal_yaw_rps / std::max(0.20, std::abs(in.nominal_speed_mps)), -4.5, 4.5);
+    const double y_nom_arc = std::clamp(0.5 * kappa_nom * ld * ld, -0.45, 0.45);
+    const double border_inset = config_.vehicle_half_width_m + 0.012;
     const double border_hard_left = y_road_left - border_inset;
     const double border_hard_right = y_road_right + border_inset;
 
@@ -813,17 +843,34 @@ public:
       y_target = std::clamp(y_target, border_hard_right, border_hard_left);
     }
 
-    // 8) Pure-pursuit safe-corridor steering + lateral-accel & squeeze speed law.
+    // 8) Pure-pursuit cone-clearance floor + curve-preserving steering & speed law.
+    // Never flatten a sharp curve turn that already steers farther away from the cone than y_target requires!
     const double kappa_target = std::clamp(
       (2.0 * y_target) / (ld * ld), -config_.max_kappa_inv_m, config_.max_kappa_inv_m);
-    const double kappa_est = std::abs(kappa_target);
+    const bool no_avoid_needed = (std::abs(delta_y) < 1e-4 && chosen_margin >= 0.045);
 
+    const double v_ctrl_nom = std::max(
+      {0.25, std::min(in.nominal_speed_mps, config_.max_pass_speed_mps), in.odom_speed_mps * 0.75});
+    const double pure_pursuit_yaw = kappa_target * v_ctrl_nom;
+    double raw_yaw = pure_pursuit_yaw;
+    if (no_avoid_needed) {
+      raw_yaw = in.nominal_yaw_rps;
+    } else if (chosen_side > 0 && in.nominal_yaw_rps > pure_pursuit_yaw) {
+      // Passing LEFT of cone while curve already turns sharper LEFT: preserve curve yaw.
+      raw_yaw = in.nominal_yaw_rps;
+    } else if (chosen_side < 0 && in.nominal_yaw_rps < pure_pursuit_yaw) {
+      // Passing RIGHT of cone while curve already turns sharper RIGHT: preserve curve yaw.
+      raw_yaw = in.nominal_yaw_rps;
+    }
+
+    const double kappa_est = std::max(
+      std::abs(kappa_target),
+      std::abs(raw_yaw) / std::max(0.25, v_ctrl_nom));
     const double v_lat = std::sqrt(
       config_.max_lat_accel_mps2 / std::max(0.25, kappa_est));
-    const bool no_avoid_needed = (std::abs(delta_y) < 1e-4 && chosen_margin >= 0.06);
     const double squeeze_t = no_avoid_needed ?
       0.0 :
-      std::clamp((0.06 - chosen_margin) / 0.08, 0.0, 1.0);
+      std::clamp((0.055 - chosen_margin) / 0.08, 0.0, 1.0);
     const double v_squeeze =
       config_.max_pass_speed_mps - squeeze_t * (config_.max_pass_speed_mps - config_.tight_gap_speed_mps);
     double pre_speed = (in.nominal_speed_mps > 0.0) ?
@@ -833,17 +880,16 @@ public:
         config_.max_pass_speed_mps) :
       0.0;
 
-    const double v_ctrl = std::max({0.25, pre_speed, in.odom_speed_mps * 0.75});
-    const double pure_pursuit_yaw = kappa_target * v_ctrl;
-    double raw_yaw = pure_pursuit_yaw;
-    if (no_avoid_needed) {
-      raw_yaw = 0.25 * pure_pursuit_yaw + 0.75 * in.nominal_yaw_rps;
+    if (!no_avoid_needed && raw_yaw == pure_pursuit_yaw) {
+      const double v_ctrl = std::max({0.25, pre_speed, in.odom_speed_mps * 0.75});
+      raw_yaw = kappa_target * v_ctrl;
     }
 
     double speed_cmd = pre_speed;
     double yaw_cmd = in.nominal_yaw_rps;
     const bool apply_override =
-      (phase_ == GroundConePhase::LOCKED) || config_.preview_override_control;
+      ((phase_ == GroundConePhase::LOCKED) || config_.preview_override_control) &&
+      !(no_avoid_needed && std::abs(in.nominal_speed_mps - pre_speed) < 0.02);
     if (apply_override) {
       apply_yaw_and_speed_limit(
         raw_yaw, pre_speed, dt, 1.30, in.odom_valid, in.odom_speed_mps,
