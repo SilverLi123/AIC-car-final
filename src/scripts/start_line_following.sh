@@ -648,7 +648,10 @@ fi
 }
 USE_FORK_SEMIFINAL=false
 if [[ "$MAP" == "fork" && -z "$FINISH_HEADING_CALIBRATION" ]]; then
-  USE_FORK_SEMIFINAL=true
+  case "$(basename "$PARAMS")" in
+    YOLO_FORK_EXP_RINGSTYLE*) USE_FORK_SEMIFINAL=false ;;
+    *) USE_FORK_SEMIFINAL=true ;;
+  esac
 fi
 
 [[ -f "$CAMERA_DIR/camera.py" ]] || { echo "找不到相机脚本：$CAMERA_DIR/camera.py" >&2; exit 1; }

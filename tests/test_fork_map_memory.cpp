@@ -239,6 +239,66 @@ void test_multilap_reset_and_advisories()
   assert(std::abs(l2.lap_dist_m) < 1e-6);
 }
 
+void test_missing_yellow2_still_arms_inner_and_marks_finish_bend()
+{
+  // A) Inner shortcut with Yellow #2 completely removed (only Yellow #1 and Yellow #3 exist)
+  {
+    ForkMapMemory mem;
+    double s = 0.0;
+    double y = 0.0;
+    mem.reset_lap(s, y, false);
+
+    step_segment(mem, s, y, 0.83, 0.0, 20);
+    mem.on_yellow_line(1, s);  // Yellow #1 only
+    step_segment(mem, s, y, 1.02, 0.0, 25);  // Fork 1
+    step_segment(mem, s, y, 1.10, 0.0, 26, true);  // Transit past removed Yellow #2 to Fork 2 (s ~ 2.95m)
+    step_segment(mem, s, y, 0.48, -46.0, 14, true);  // Inner shortcut right turn (~3.43m)
+    assert(mem.snapshot().branch == ForkBranch::INNER_SHORTCUT);
+    assert(mem.snapshot().arm_tmerge);
+    assert(mem.snapshot().segment == ForkSegment::INNER_APPROACH_T);
+
+    // Advance toward T-wall -> pre_slowdown_advisory must trigger before reaching T-wall
+    step_segment(mem, s, y, 0.45, 0.0, 12);
+    assert(mem.snapshot().pre_slowdown_advisory);
+
+    // Complete T-merge & advance to Yellow #3 (total yellow count is 2 instead of 3)
+    ForkMapInput tin;
+    tin.total_dist_m = s + 0.35;
+    tin.unwrapped_yaw_rad = y + 75.0 * kDegToRad;
+    tin.linear_speed_mps = 0.32;
+    tin.t_merge_completed = true;
+    s = tin.total_dist_m;
+    y = tin.unwrapped_yaw_rad;
+    mem.update(tin);
+    assert(!mem.snapshot().arm_tmerge);
+
+    step_segment(mem, s, y, 2.25, -45.0, 45);  // s ~ 6.48m -> Yellow #3
+    mem.on_yellow_line(2, s);
+    step_segment(mem, s, y, 0.10, 0.0, 3);
+    assert(mem.snapshot().finish_zone_likelihood >= 0.25);
+  }
+
+  // B) Outer peninsula with Yellow #2 completely removed
+  {
+    ForkMapMemory mem;
+    double s = 0.0;
+    double y = 0.0;
+    mem.reset_lap(s, y, false);
+
+    step_segment(mem, s, y, 0.83, 0.0, 20);
+    mem.on_yellow_line(1, s);
+    step_segment(mem, s, y, 2.12, 0.0, 50, false);  // Fork 1 + transit past removed Yellow #2
+    step_segment(mem, s, y, 1.15, -14.0, 28, false);  // Gentle outer entry past 4.05m decision horizon
+    assert(mem.snapshot().branch == ForkBranch::OUTER_PENINSULA);
+    assert(!mem.snapshot().arm_tmerge);
+
+    step_segment(mem, s, y, 4.24, -180.0, 80);  // s ~ 8.34m -> Yellow #3
+    mem.on_yellow_line(2, s);
+    step_segment(mem, s, y, 0.10, 0.0, 3);
+    assert(mem.snapshot().finish_zone_likelihood >= 0.25);
+  }
+}
+
 }  // namespace
 
 int main()
@@ -248,6 +308,7 @@ int main()
   test_outer_peninsula_never_arms_tmerge();
   test_red_avoid_oscillation_vs_midcurve_cone();
   test_multilap_reset_and_advisories();
-  std::cout << "ALL 5 FORK MAP MEMORY TESTS PASSED." << std::endl;
+  test_missing_yellow2_still_arms_inner_and_marks_finish_bend();
+  std::cout << "ALL 6 FORK MAP MEMORY TESTS PASSED." << std::endl;
   return 0;
 }

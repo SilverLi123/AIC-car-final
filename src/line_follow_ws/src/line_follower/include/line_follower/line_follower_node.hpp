@@ -73,6 +73,7 @@ private:
   void start_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
   void detection_cmd_callback(const geometry_msgs::msg::Twist::SharedPtr msg);
+  void digit_slowdown_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void reverse_brake_timer_callback();
   void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr & msg);
 
@@ -285,11 +286,14 @@ private:
   double tjunction_max_arm_dist_{0.0};
   int tjunction_confirm_frames_{1};
   bool tjunction_adaptive_handoff_{false};
+  double tjunction_approach_speed_cap_{0.0};
 
   bool tjunction_armed_{false};
   bool tjunction_active_{false};
   bool tjunction_done_{false};
   double tjunction_arm_dist_m_{0.0};
+  bool tjunction_start_yaw_valid_{false};
+  double tjunction_start_yaw_rad_{0.0};
   rclcpp::Time tjunction_last_det_time_;
   rclcpp::Time tjunction_start_time_;
   int tjunction_narrow_frames_{0};
@@ -332,6 +336,13 @@ private:
   double line_lost_stop_time_{0.8};
   double speed_gain_damping_{0.5};
   bool publish_debug_image_{true};
+
+  // Approach-digit slowdown (cooperative with detection_turn_controller)
+  std::string digit_slowdown_topic_{"line_follower/digit_slowdown"};
+  double digit_approach_speed_cap_{0.0};
+  double digit_slowdown_timeout_{0.25};
+  bool digit_slowdown_active_{false};
+  rclcpp::Time digit_slowdown_time_;
 
   // Curve-preview slew state
   bool curve_preview_yaw_initialized_{false};
@@ -376,6 +387,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr start_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr det_cmd_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr digit_slowdown_sub_;
   rclcpp::TimerBase::SharedPtr reverse_brake_timer_;
 
   image_transport::Publisher debug_pub_;
