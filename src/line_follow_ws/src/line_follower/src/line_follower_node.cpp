@@ -225,6 +225,16 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("finish_confirm_frames", 3);
   this->declare_parameter("finish_post_yellow_dist", 1.0);
   this->declare_parameter("finish_post_yellow_sec", 3.0);
+
+  // 完整多角度终点停车状态机（模块1：默认关闭，零侵入）
+  this->declare_parameter("enable_finish_stop_controller", false);
+  this->declare_parameter("finish_stop_shadow_only", false);
+  this->declare_parameter("finish_stop_arm_likelihood", 0.40);
+  this->declare_parameter("finish_stop_approach_speed_cap", 0.34);
+  this->declare_parameter("finish_stop_brake_decel", 1.60);
+  this->declare_parameter("finish_stop_margin_m", 0.06);
+  this->declare_parameter("finish_stop_settled_sec", 0.25);
+  this->declare_parameter("finish_stop_state_topic", "/finish_stop/state");
   this->declare_parameter("enable_reverse_brake", false);
   this->declare_parameter("odom_topic", "/odom");
   this->declare_parameter("reverse_speed", 0.0);
@@ -665,6 +675,42 @@ void LineFollowerNode::declare_parameters()
     }
   }
 
+  enable_finish_stop_controller_ =
+    this->get_parameter("enable_finish_stop_controller").as_bool();
+  finish_stop_shadow_only_ =
+    this->get_parameter("finish_stop_shadow_only").as_bool();
+  finish_stop_state_topic_ =
+    this->get_parameter("finish_stop_state_topic").as_string();
+  FinishStopConfig fscfg;
+  fscfg.front_overhang_m = gcfg.front_overhang_m;
+  fscfg.arm_finish_likelihood_min = clamp(
+    this->get_parameter("finish_stop_arm_likelihood").as_double(), 0.15, 0.95);
+  fscfg.lock_confirm_frames = finish_confirm_frames_;
+  fscfg.approach_speed_cap_mps = std::max(
+    0.15, this->get_parameter("finish_stop_approach_speed_cap").as_double());
+  fscfg.brake_decel_mps2 = std::max(
+    0.40, this->get_parameter("finish_stop_brake_decel").as_double());
+  fscfg.stop_margin_m = clamp(
+    this->get_parameter("finish_stop_margin_m").as_double(), 0.0, 0.35);
+  fscfg.settled_hold_sec = clamp(
+    this->get_parameter("finish_stop_settled_sec").as_double(), 0.08, 1.0);
+  fscfg.reverse_brake_speed_mps = reverse_speed_;
+  fscfg.reverse_cutoff_speed_mps = std::max(0.05, reverse_cutoff_speed_);
+  fscfg.reverse_brake_max_sec = reverse_max_duration_;
+  finish_stop_controller_.set_config(fscfg);
+  if (enable_finish_stop_controller_) {
+    GroundHomography fs_gh = ground_cone_avoidance_.homography();
+    if (!fs_gh.valid) {
+      const std::string cal_hint = ground_cone_calibration_file_.empty() ?
+        std::string("config/precision_parking/ground_checked_20261030.json") :
+        ground_cone_calibration_file_;
+      if (!fs_gh.load_from_json_with_search(cal_hint)) {
+        fs_gh = GroundHomography::checked_default_20261030();
+      }
+    }
+    finish_stop_controller_.set_homography(fs_gh);
+  }
+
   line_lost_stop_time_ = this->get_parameter("line_lost_stop_time").as_double();
   speed_gain_damping_ = this->get_parameter("speed_gain_damping").as_double();
   publish_debug_image_ = this->get_parameter("publish_debug_image").as_bool();
@@ -688,6 +734,10 @@ void LineFollowerNode::setup_interfaces()
   }
   if (enable_dual_map_memory_ && !dual_map_state_topic_.empty()) {
     dual_map_state_pub_ = this->create_publisher<std_msgs::msg::String>(dual_map_state_topic_, 10);
+  }
+  if (enable_finish_stop_controller_ && !finish_stop_state_topic_.empty()) {
+    finish_stop_state_pub_ =
+      this->create_publisher<std_msgs::msg::String>(finish_stop_state_topic_, 10);
   }
   if (enable_ground_cone_avoidance_ && !ground_cone_state_topic_.empty()) {
     ground_cone_state_pub_ =
@@ -805,6 +855,8 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     digit_slowdown_active_ = false;
     ground_cone_avoidance_.reset();
     ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
+    finish_stop_controller_.reset();
+    finish_stop_last_logged_state_ = FinishStopState::IDLE;
 
     intersection_active_ = false;
     intersection_end_time_ = this->now();
@@ -2317,6 +2369,82 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   }
 
   // ============================================================
+  // 完整多角度终点停车状态机（模块1：ARMED -> END_LOCKED -> BRAKING -> SETTLED）
+  // ============================================================
+  if (enable_finish_stop_controller_) {
+    FinishStopInput fs_in;
+    fs_in.now_sec = now.seconds();
+    fs_in.yellow_line_detected = (result_opt && result_opt->yellow_line_detected);
+    fs_in.yellow_count = yellow_line_detection_count_;
+    fs_in.finish_zone_likelihood = active_track_map_snapshot_.finish_zone_likelihood;
+    fs_in.dist_to_finish_hint_m = active_track_map_snapshot_.dist_to_finish_m;
+    if (result_opt) {
+      fs_in.obs = result_opt->finish_obs;
+    }
+    fs_in.odom_valid = odom_received_ && ((now - odom_receive_time_).seconds() <= 0.30);
+    fs_in.odom_x_m = odom_x_m_;
+    fs_in.odom_y_m = odom_y_m_;
+    fs_in.odom_yaw_rad = odom_unwrapped_yaw_rad_;
+    fs_in.odom_speed_mps = odom_linear_speed_;
+    fs_in.odom_yaw_rate_rps = odom_angular_z_;
+    fs_in.nominal_speed_mps = linear_speed;
+    fs_in.nominal_yaw_rps = yaw_rate;
+
+    const FinishStopDecision fs_dec = finish_stop_controller_.step(fs_in);
+
+    if (finish_stop_state_pub_) {
+      char fbuf[256];
+      std::snprintf(
+        fbuf, sizeof(fbuf),
+        "mode=%s state=%s ovr=%d stop=%d perm=%d drem=%.2f dbrk=%.2f ang=%.1f v=%.2f w=%.2f reason=%s",
+        finish_stop_shadow_only_ ? "SHADOW" : "ACTIVE",
+        finish_stop_state_name(fs_dec.state),
+        fs_dec.override_control ? 1 : 0,
+        fs_dec.publish_stop ? 1 : 0,
+        fs_dec.permanent_stopped ? 1 : 0,
+        fs_dec.predicted_dist_to_end_m,
+        fs_dec.brake_trigger_dist_m,
+        fs_dec.bar_angle_deg,
+        fs_dec.speed, fs_dec.yaw, fs_dec.reason);
+      std_msgs::msg::String fs_msg;
+      fs_msg.data = fbuf;
+      finish_stop_state_pub_->publish(fs_msg);
+    }
+
+    if (fs_dec.state != finish_stop_last_logged_state_) {
+      RCLCPP_INFO(
+        this->get_logger(),
+        "[FinishStop %s] %s -> %s (drem=%.2fm, dbrk=%.2fm, ang=%.1fdeg, reason=%s)",
+        finish_stop_shadow_only_ ? "SHADOW" : "ACTIVE",
+        finish_stop_state_name(finish_stop_last_logged_state_),
+        finish_stop_state_name(fs_dec.state),
+        fs_dec.predicted_dist_to_end_m,
+        fs_dec.brake_trigger_dist_m,
+        fs_dec.bar_angle_deg,
+        fs_dec.reason);
+      finish_stop_last_logged_state_ = fs_dec.state;
+    }
+
+    if (!finish_stop_shadow_only_ && fs_dec.override_control) {
+      if (fs_dec.state == FinishStopState::BRAKING ||
+          fs_dec.state == FinishStopState::SETTLED)
+      {
+        reverse_brake_active_ = false;
+        yellow_line_stop_active_ = false;
+        if (fs_dec.permanent_stopped) {
+          permanent_stop_ = true;
+        }
+      }
+      linear_speed = fs_dec.speed;
+      yaw_rate = fs_dec.yaw;
+      publish_stop_cmd = fs_dec.publish_stop;
+      if (fs_dec.publish_stop || fs_dec.state == FinishStopState::BRAKING) {
+        publish_avoid_cmd = false;
+      }
+    }
+  }
+
+  // ============================================================
   // 最终安全锁：黄色停车拥有最高优先级，任何后续控制都不能覆盖
   // ============================================================
   if (permanent_stop_ ||
@@ -2332,8 +2460,12 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     red_last_active_valid_ = false;
   }
 
-  // 只有黄色停车锁可以把运行中的车速压到 0。
-  if (!yellow_stop_now && linear_speed > 0.0) {
+  if (!yellow_stop_now &&
+      !(enable_finish_stop_controller_ && !finish_stop_shadow_only_ &&
+        (finish_stop_controller_.state() == FinishStopState::BRAKING ||
+         finish_stop_controller_.state() == FinishStopState::SETTLED)) &&
+      linear_speed > 0.0)
+  {
     g_motion.valid = true;
     g_motion.last_linear = linear_speed;
     g_motion.last_yaw = yaw_rate;
@@ -3050,6 +3182,143 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
               (blobs >= finish_end_min_blobs_) && (max_trans >= finish_end_min_transitions_);
           }
         }
+      }
+    }
+  }
+
+  // 多角度黑杠 + END 提前扫描（仅在启用完整终点停车模块且已武装/近终点/见黄线时运行）
+  if (enable_finish_stop_controller_ &&
+      (finish_stop_controller_.is_armed_or_locked() || yellow_line_detected || yellow_line_stop_active_) &&
+      height > 40 && width > 40)
+  {
+    const int fy0 = std::clamp(static_cast<int>(height * 0.30), 0, height - 2);
+    const int fx0 = std::clamp(static_cast<int>(width * 0.12), 0, width - 2);
+    const int fx1 = std::clamp(static_cast<int>(width * 0.88), fx0 + 1, width);
+    const int cw = fx1 - fx0;
+    const int fh = height - fy0;
+
+    cv::Mat f_hsv;
+    cv::cvtColor(frame_bgr(cv::Rect(fx0, fy0, cw, fh)), f_hsv, cv::COLOR_BGR2HSV);
+    cv::Mat f_blk, f_blu, f_wht;
+    cv::inRange(f_hsv, cv::Scalar(0.0, 0.0, 0.0), cv::Scalar(180.0, 95.0, 110.0), f_blk);
+    cv::inRange(f_hsv, cv::Scalar(90.0, 65.0, 45.0), cv::Scalar(135.0, 255.0, 255.0), f_blu);
+    cv::inRange(f_hsv, cv::Scalar(0.0, 0.0, 100.0), cv::Scalar(180.0, 65.0, 255.0), f_wht);
+    const cv::Mat k3 = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+    cv::morphologyEx(f_blk, f_blk, cv::MORPH_CLOSE, k3);
+
+    std::vector<std::vector<cv::Point>> bar_contours;
+    cv::findContours(f_blk, bar_contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    double best_v = -1.0;
+    for (const auto & bc : bar_contours) {
+      if (bc.size() < 4U) {
+        continue;
+      }
+      const cv::RotatedRect rr = cv::minAreaRect(bc);
+      double major_len = static_cast<double>(rr.size.width);
+      double minor_len = static_cast<double>(rr.size.height);
+      double ang_deg = static_cast<double>(rr.angle);
+      if (major_len < minor_len) {
+        std::swap(major_len, minor_len);
+        ang_deg += 90.0;
+      }
+      while (ang_deg > 90.0) ang_deg -= 180.0;
+      while (ang_deg < -90.0) ang_deg += 180.0;
+      if (major_len < static_cast<double>(width) * 0.24 ||
+          minor_len < 3.0 ||
+          (major_len / minor_len) < 3.0 ||
+          std::abs(ang_deg) > 35.0)
+      {
+        continue;
+      }
+      const double bar_u = static_cast<double>(fx0) + static_cast<double>(rr.center.x);
+      const double bar_v = static_cast<double>(fy0) + static_cast<double>(rr.center.y) + 0.5 * minor_len;
+      if (bar_v <= best_v) {
+        continue;
+      }
+
+      // Warp rotated patch right above the bar into axis-aligned upright coordinates.
+      const int pw = std::clamp(static_cast<int>(major_len * 0.72), 80, cw);
+      const int ph = std::clamp(static_cast<int>(height * 0.22), 64, 120);
+      const cv::Point2f pivot(rr.center.x, rr.center.y);
+      cv::Mat rot_m = cv::getRotationMatrix2D(pivot, ang_deg, 1.0);
+      rot_m.at<double>(0, 2) += 0.5 * static_cast<double>(pw) - rr.center.x;
+      rot_m.at<double>(1, 2) += static_cast<double>(ph) - 4.0 - rr.center.y;
+      cv::Mat p_blu, p_wht;
+      cv::warpAffine(f_blu, p_blu, rot_m, cv::Size(pw, ph), cv::INTER_NEAREST);
+      cv::warpAffine(f_wht, p_wht, rot_m, cv::Size(pw, ph), cv::INTER_NEAREST);
+
+      // Verify the strip directly below the bar is track/yellow rather than blue island/background.
+      cv::Mat rot_b = cv::getRotationMatrix2D(pivot, ang_deg, 1.0);
+      rot_b.at<double>(0, 2) += 0.5 * static_cast<double>(pw) - rr.center.x;
+      rot_b.at<double>(1, 2) += 4.0 - rr.center.y;
+      cv::Mat b_blu;
+      cv::warpAffine(f_blu, b_blu, rot_b, cv::Size(pw, 24), cv::INTER_NEAREST);
+      const double below_blue_ratio =
+        static_cast<double>(cv::countNonZero(b_blu)) / static_cast<double>(pw * 24);
+      if (below_blue_ratio > 0.25) {
+        continue;
+      }
+
+      int e1 = ph - 2;
+      while (e1 > 4 && (static_cast<double>(cv::countNonZero(p_blu.row(e1))) / pw) < 0.30) {
+        --e1;
+      }
+      int e0 = e1;
+      int miss = 0;
+      for (int r = e1 - 1; r >= 0; --r) {
+        if ((static_cast<double>(cv::countNonZero(p_blu.row(r))) / pw) >= 0.30) {
+          e0 = r;
+          miss = 0;
+        } else if (++miss >= 3) {
+          break;
+        }
+      }
+      const int eh = e1 - e0;
+      if (eh < std::max(16, finish_end_min_height_ - 6)) {
+        continue;
+      }
+      const cv::Mat eblu = p_blu(cv::Rect(0, e0, pw, eh));
+      const cv::Mat ewht = p_wht(cv::Rect(0, e0, pw, eh));
+      const double b_area = std::max(1.0, static_cast<double>(eh * pw));
+      const double e_blu = static_cast<double>(cv::countNonZero(eblu)) / b_area;
+      const double e_wht = static_cast<double>(cv::countNonZero(ewht)) / b_area;
+      if (e_blu < finish_end_blue_min_ratio_ * 0.80 || e_wht > 0.45) {
+        continue;
+      }
+
+      cv::Mat labels, stats, centroids;
+      const int nlbl = cv::connectedComponentsWithStats(ewht, labels, stats, centroids, 8);
+      int blobs = 0;
+      const int min_bh = std::max(4, static_cast<int>(eh * 0.14));
+      for (int k = 1; k < nlbl; ++k) {
+        const int bw = stats.at<int>(k, cv::CC_STAT_WIDTH);
+        const int bh = stats.at<int>(k, cv::CC_STAT_HEIGHT);
+        const int area = stats.at<int>(k, cv::CC_STAT_AREA);
+        if (area >= 12 && static_cast<double>(area) <= 0.35 * b_area &&
+            static_cast<double>(bw) <= 0.45 * pw && bh >= min_bh)
+        {
+          blobs++;
+        }
+      }
+      int max_tr = 0;
+      for (int r = eh / 6; r < (eh * 5) / 6; ++r) {
+        const unsigned char * ptr = ewht.ptr<unsigned char>(r);
+        int tr = 0;
+        for (int c = 1; c < pw; ++c) {
+          if ((ptr[c] != 0) != (ptr[c - 1] != 0)) tr++;
+        }
+        max_tr = std::max(max_tr, tr);
+      }
+      if (blobs >= finish_end_min_blobs_ && max_tr >= finish_end_min_transitions_) {
+        best_v = bar_v;
+        result.finish_obs.valid = true;
+        result.finish_obs.bar_u = bar_u;
+        result.finish_obs.bar_v = bar_v;
+        result.finish_obs.bar_angle_rad = ang_deg * 0.017453292519943295;
+        result.finish_obs.black_bar_cov = std::min(1.0, major_len / static_cast<double>(cw));
+        result.finish_obs.end_blue_ratio = e_blu;
+        result.finish_obs.white_blobs = blobs;
+        result.finish_obs.transitions = max_tr;
       }
     }
   }

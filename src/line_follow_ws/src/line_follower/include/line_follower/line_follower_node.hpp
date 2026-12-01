@@ -14,6 +14,7 @@
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
 
+#include "line_follower/finish_stop_controller.hpp"
 #include "line_follower/fork_map_memory.hpp"
 #include "line_follower/ground_cone_avoidance.hpp"
 #include "line_follower/ring_map_memory.hpp"
@@ -61,6 +62,7 @@ struct ProcessingResult
   double finish_end_blue_ratio{0.0};
   int finish_end_blobs{0};
   int finish_end_transitions{0};
+  FinishEndObservation finish_obs{};
 };
 
 class LineFollowerNode : public rclcpp::Node
@@ -333,6 +335,15 @@ private:
   double dual_map_last_log_dist_m_{-1.0};
 
   // ============================================================
+  // Multi-angle finish stop controller (Module #1: opt-in)
+  // ============================================================
+  bool enable_finish_stop_controller_{false};
+  bool finish_stop_shadow_only_{false};
+  std::string finish_stop_state_topic_{"/finish_stop/state"};
+  FinishStopController finish_stop_controller_{};
+  FinishStopState finish_stop_last_logged_state_{FinishStopState::IDLE};
+
+  // ============================================================
   // Ground-plane homography swept-clearance red cone avoidance
   // ============================================================
   bool enable_ground_cone_avoidance_{false};
@@ -399,6 +410,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr fork_map_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr dual_map_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr finish_stop_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr ground_cone_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr centroid_pub_;
 
