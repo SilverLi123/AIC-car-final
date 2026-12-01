@@ -370,9 +370,28 @@ private:
       return;
     }
     if (turning_) {
-      if (!inlane_centering_active_ && target_tracking_active_ && !target_tracking_centered_ &&
+      if (!inlane_centering_active_ && target_tracking_active_ &&
           now < turning_end_time_)
       {
+        const bool centroid_ready = (now - last_centroid_time_).seconds() <= centroid_timeout_;
+        const double turn_elapsed = (now - turning_start_time_).seconds();
+        const bool road_crossed_opposite =
+          centroid_ready && turn_elapsed >= 0.16 &&
+          ((active_turn_dir_ < 0.0 && last_centroid_norm_x_ <= 0.475) ||
+           (active_turn_dir_ > 0.0 && last_centroid_norm_x_ >= 0.525));
+        const bool target_exited_fov =
+          turn_elapsed >= 0.18 &&
+          active_target_cy_ >= 0.72 &&
+          (now - active_target_last_seen_).seconds() >= 0.09;
+        if (road_crossed_opposite || target_exited_fov) {
+          turning_ = false;
+          target_tracking_active_ = false;
+          target_tracking_centered_ = false;
+          return;
+        }
+        if (target_tracking_centered_) {
+          return;
+        }
         const double fw = det_frame_width_ > 0 ? static_cast<double>(det_frame_width_) : 640.0;
         const double fh = det_frame_height_ > 0 ? static_cast<double>(det_frame_height_) : 480.0;
         double best_dist = 0.16;
@@ -411,11 +430,11 @@ private:
           double live_yaw = turning_cmd_.angular.z;
           const bool centered = line_follower::compute_live_target_turn_yaw(
             live_cx, ref_x, turn_direction_sign_, yaw_gain_, max_yaw_rate_,
-            active_turn_dir_, &live_yaw);
+            active_turn_dir_, &live_yaw, active_initial_abs_yaw_);
           turning_cmd_.angular.z = live_yaw;
           if (centered) {
             target_tracking_centered_ = true;
-            const auto roll_end = now + rclcpp::Duration::from_seconds(0.16);
+            const auto roll_end = now + rclcpp::Duration::from_seconds(0.14);
             if (roll_end < turning_end_time_) {
               turning_end_time_ = roll_end;
               turn_cooldown_until_ = turning_end_time_ + rclcpp::Duration::from_seconds(turn_cooldown_);
@@ -801,6 +820,7 @@ private:
     cmd.angular.z = yaw;
 
     turning_cmd_ = cmd;
+    turning_start_time_ = now;
     turning_end_time_ = now + rclcpp::Duration::from_seconds(eff_dur);
     turn_cooldown_until_ = turning_end_time_ + rclcpp::Duration::from_seconds(turn_cooldown_);
     turning_ = true;
@@ -812,6 +832,7 @@ private:
     active_target_cy_ = winner.cy;
     active_target_last_seen_ = now;
     active_turn_dir_ = (yaw >= 0.0) ? 1.0 : -1.0;
+    active_initial_abs_yaw_ = std::abs(yaw);
 
     // 立即发布首帧转向指令，不等待下一个 50ms 定时器周期
     cmd_pub_->publish(turning_cmd_);
@@ -1062,7 +1083,9 @@ private:
   double active_target_cy_{0.5};
   rclcpp::Time active_target_last_seen_{0, 0, RCL_ROS_TIME};
   double active_turn_dir_{0.0};
+  double active_initial_abs_yaw_{0.0};
   geometry_msgs::msg::Twist turning_cmd_;
+  rclcpp::Time turning_start_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time turning_end_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time turn_cooldown_until_{0, 0, RCL_ROS_TIME};
 

@@ -511,7 +511,6 @@ public:
           std::hypot(wx - consumed_world_x_, wy - consumed_world_y_) <= config_.consumed_suppress_radius_m;
         if (!is_consumed) {
           valid_cone_meas = true;
-          last_seen_sec_ = in.now_sec;
           cone_radius_m_ = meas_r_m;
           if (!cone_world_valid_ ||
               (!in.odom_valid) ||
@@ -520,14 +519,31 @@ public:
             cone_world_x_ = wx;
             cone_world_y_ = wy;
             cone_world_valid_ = true;
+            last_seen_sec_ = in.now_sec;
             hits_ = 1;
           } else if (std::hypot(wx - cone_world_x_, wy - cone_world_y_) <= 0.28) {
             cone_world_x_ = 0.70 * cone_world_x_ + 0.30 * wx;
             cone_world_y_ = 0.70 * cone_world_y_ + 0.30 * wy;
+            last_seen_sec_ = in.now_sec;
             hits_ += 1;
-          } else {
-            // Unseen elsewhere while already locked: keep tracking primary cone in odom.
-            hits_ += 1;
+          } else if (in.odom_valid) {
+            // Do not refresh last_seen_sec_ when only a different cone > 0.28m away is visible:
+            // let stale/missing primary cone drop cleanly and immediately acquire the closer one.
+            double tracked_x = 0.0, tracked_y = 0.0;
+            world_to_local(cone_world_x_, cone_world_y_, &tracked_x, &tracked_y);
+            const double tracked_unseen = (last_seen_sec_ >= 0.0) ? (in.now_sec - last_seen_sec_) : 0.0;
+            if (tracked_x > config_.front_overhang_m + 0.16 &&
+                meas_x_body < tracked_x - 0.10 &&
+                tracked_unseen >= 0.15)
+            {
+              clear_active_tracking(false);
+              side_ = 0;
+              cone_world_x_ = wx;
+              cone_world_y_ = wy;
+              cone_world_valid_ = true;
+              last_seen_sec_ = in.now_sec;
+              hits_ = 1;
+            }
           }
         }
       }
@@ -851,12 +867,13 @@ public:
       }
     } else {
       phase_ = GroundConePhase::LOCKED;
-      // Allow side correction while ahead of cone (>0.50m) OR if locked corridor became impassably blocked while opposite side is wide open.
+      // Allow side correction only while well ahead of bumper (>= front_overhang + 0.25m)
+      // and locked corridor became genuinely impassable while opposite side is wide open.
       const double cur_margin = (chosen_side > 0) ? left_margin : right_margin;
       const double opp_margin = (chosen_side > 0) ? right_margin : left_margin;
       const bool blocked_reversal =
-        (cone_x >= config_.front_overhang_m + 0.05) &&
-        (cur_margin < -0.04) && (opp_margin > 0.04) && (opp_margin > cur_margin + 0.10);
+        (cone_x >= config_.front_overhang_m + 0.18) &&
+        (cur_margin < -0.05) && (opp_margin > 0.04) && (opp_margin > cur_margin + 0.12);
       if (cone_x > 0.50 + config_.front_overhang_m || blocked_reversal) {
         if (chosen_side > 0 && ((left_gap < 0.10 && right_gap > 0.28) || blocked_reversal)) {
           chosen_side = -1;
@@ -877,22 +894,34 @@ public:
     const double border_inset = config_.vehicle_half_width_m + 0.012;
     const double border_hard_left = y_road_left - border_inset;
     const double border_hard_right = y_road_right + border_inset;
+    const double phys_half_keepout =
+      cone_radius_m_ + config_.vehicle_half_width_m + 0.012;
 
     double y_target = y_nom_arc;
     double delta_y = 0.0;
     if (chosen_side > 0) {
       const double cone_safe = (cone_y + cone_radius_m_) + req_half_w;
-      const double y_goal = std::min(cone_safe, border_hard_left);
+      const double cone_hard_floor = cone_y + phys_half_keepout;
+      const double eff_hard_left = std::max(border_hard_left, cone_hard_floor);
+      const double y_goal = std::min(cone_safe, eff_hard_left);
       delta_y = std::max(0.0, y_goal - y_nom_arc);
-      y_target = std::min(border_hard_left, std::max(y_nom_arc, y_goal));
+      y_target = std::clamp(std::max(y_nom_arc, y_goal), cone_hard_floor, eff_hard_left);
     } else {
       const double cone_safe = (cone_y - cone_radius_m_) - req_half_w;
-      const double y_goal = std::max(cone_safe, border_hard_right);
+      const double cone_hard_cap = cone_y - phys_half_keepout;
+      const double eff_hard_right = std::min(border_hard_right, cone_hard_cap);
+      const double y_goal = std::max(cone_safe, eff_hard_right);
       delta_y = std::min(0.0, y_goal - y_nom_arc);
-      y_target = std::max(border_hard_right, std::min(y_nom_arc, y_goal));
+      y_target = std::clamp(std::min(y_nom_arc, y_goal), eff_hard_right, cone_hard_cap);
     }
     if (border_hard_right <= border_hard_left) {
-      y_target = std::clamp(y_target, border_hard_right, border_hard_left);
+      if (chosen_side > 0) {
+        const double lo = std::max(border_hard_right, cone_y + phys_half_keepout);
+        y_target = std::max(y_target, std::min(lo, border_hard_left + 0.04));
+      } else {
+        const double hi = std::min(border_hard_left, cone_y - phys_half_keepout);
+        y_target = std::min(y_target, std::max(hi, border_hard_right - 0.04));
+      }
     }
 
     // 8) Pure-pursuit cone-clearance floor + curve-preserving steering & speed law.

@@ -202,6 +202,9 @@ void test_v5_pair3_early_commit_and_pair2_sweep_to_center()
   // Swept slightly past center (0.46) must clamp to 0, never flip positive (+left)
   centered = line_follower::compute_live_target_turn_yaw(0.46, 0.50, -1.0, 2.50, 1.45, -1.0, &yaw);
   assert(centered && std::abs(yaw) < 1e-9);
+  // Perspective border drift (live_cx 0.84 -> 0.92) must never amplify |yaw| above initial cap
+  centered = line_follower::compute_live_target_turn_yaw(0.92, 0.50, -1.0, 2.50, 1.45, -1.0, &yaw, 0.85);
+  assert(!centered && std::abs(yaw + 0.85) < 1e-9);
   std::cout << "[PASS] test_v5_pair3_early_commit_and_pair2_sweep_to_center\n";
 }
 

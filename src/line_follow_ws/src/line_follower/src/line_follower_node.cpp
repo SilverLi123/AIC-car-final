@@ -2637,7 +2637,7 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
     int b_s0 = 0;
     int b_s1 = fh;
     if (y_yel_top >= 0) {
-      const int blk_search_span = (finish_end_min_height_ > 12) ? 52 : 95;
+      const int blk_search_span = 75;
       b_s0 = std::max(static_cast<int>(height * 0.45) - fy0, y_yel_top - blk_search_span);
       b_s1 = std::max(b_s0 + 1, y_yel_top + band_h / 2);
     } else {
@@ -2651,17 +2651,19 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
     int y_blk_best = -1;
     double max_blk_cov = 0.0;
     const int blk_loop_end = std::max(b_s0 + 1, std::min(fh - band_h, b_s1));
-    for (int y = b_s0; y < blk_loop_end; ++y) {
+    // Scan bottom-up from the yellow line so dark walls/doors above the END banner
+    // cannot hijack y_blk_best away from the bottom-most black closing bar.
+    for (int y = blk_loop_end - 1; y >= b_s0; --y) {
       const double cov =
         static_cast<double>(cv::countNonZero(f_blk_band.row(y))) / static_cast<double>(cw);
-      // Use >= so when dark background above END also reaches 1.00,
-      // the bottom-most black closing bar closest to the yellow line wins.
-      if (cov >= max_blk_cov - 1e-6) {
-        max_blk_cov = std::max(max_blk_cov, cov);
-        y_blk_best = y;
-      }
       if (cov >= finish_black_bar_min_cov_) {
         blk_hits++;
+        if (cov > max_blk_cov) {
+          max_blk_cov = cov;
+          y_blk_best = y;
+        }
+      } else if (blk_hits >= 2 && cov < finish_black_bar_min_cov_ * 0.75) {
+        break;
       }
     }
     result.finish_black_cov = max_blk_cov;
@@ -2671,7 +2673,7 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
     if (blk_hits >= 2 && y_blk_best >= 0) {
       int e1 = -1;
       const int e1_start = std::min(fh - 1, y_blk_best + band_h / 2);
-      const int e1_stop_span = (finish_end_min_height_ > 12) ? 28 : 16;
+      const int e1_stop_span = 28;
       const int e1_stop = std::max(min_e1, y_blk_best - e1_stop_span);
       for (int y = e1_start; y >= e1_stop; --y) {
         const double bcov =

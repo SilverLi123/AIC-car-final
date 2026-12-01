@@ -499,6 +499,93 @@ void test_v5_blocked_reversal_and_no_rear_hold_relock()
   std::cout << "[PASS] test_v5_blocked_reversal_and_no_rear_hold_relock\n";
 }
 
+void test_v6_corner_cone_keepout_and_no_late_flip_or_stale_ghost()
+{
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  gca.set_homography(gh);
+  GroundConeConfig cfg = make_ring_cfg();
+  cfg.tight_gap_speed_mps = 0.30;
+  gca.set_config(cfg);
+
+  // Reproduces V6 18.74s..19.18s: cone on left at y=+0.29m, right edge tight at y=+0.055m.
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.45, 0.35, &u_c, &v_c);
+  ground_to_pixel(gh, 0.45, 0.50, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.45, 0.06, &u_r, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 18.30;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 6.0;
+  in.cone_right_u = u_c + 6.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_x_m = 0.0;
+  in.odom_y_m = 0.0;
+  in.odom_yaw_rad = 0.0;
+  in.odom_speed_mps = 0.40;
+  in.nominal_speed_mps = 0.45;
+  in.nominal_yaw_rps = 0.60;
+  in.line_target_valid = true;
+  in.line_target_u = 300.0;
+  // Lock cone over 2 consecutive frames (hits >= 2 at x_body = 0.60m <= lock_dist + front_overhang).
+  gca.step(in);
+  in.now_sec = 18.34;
+  const GroundConeDecision lock_d = gca.step(in);
+  assert(lock_d.phase == GroundConePhase::LOCKED && lock_d.side == -1);
+  // Physical cone keepout must never let target_y violate cone_y - (r + half_w + 0.012).
+  assert(lock_d.target_y_m <= lock_d.cone_y_m - lock_d.cone_r_m - cfg.vehicle_half_width_m);
+
+  // Close approach x=0.27m: must NOT reverse from side=-1 to +1 into cone's face!
+  in.now_sec = 19.18;
+  in.odom_x_m = 0.33;
+  ground_to_pixel(gh, 0.12, 0.12, &u_c, &v_c);
+  ground_to_pixel(gh, 0.12, 0.42, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.12, -0.08, &u_r, &v_tmp);
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  const GroundConeDecision close_d = gca.step(in);
+  assert(close_d.side == -1);
+
+  // Stale ghost lock release: old locked cone vanishes while a different closer cone appears.
+  gca.reset();
+  in.now_sec = 36.30;
+  in.odom_x_m = 0.0;
+  ground_to_pixel(gh, 0.45, 0.40, &u_c, &v_c);
+  ground_to_pixel(gh, 0.45, 0.55, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.45, 0.02, &u_r, &v_tmp);
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  gca.step(in);
+  in.now_sec = 36.34;
+  assert(gca.step(in).phase == GroundConePhase::LOCKED);
+
+  // Move forward slightly so old cone sits >0.315m ahead while a different closer cone appears on right
+  in.odom_x_m = 0.02;
+  ground_to_pixel(gh, 0.25, -0.15, &u_c, &v_c);
+  ground_to_pixel(gh, 0.25, 0.20, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.25, -0.30, &u_r, &v_tmp);
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.now_sec = 36.55;
+  const GroundConeDecision switch_d = gca.step(in);
+  assert(switch_d.cone_y_m < 0.0);
+  std::cout << "[PASS] test_v6_corner_cone_keepout_and_no_late_flip_or_stale_ghost\n";
+}
+
 }  // namespace
 
 int main()
@@ -511,6 +598,7 @@ int main()
   test_outer_left_cone_in_sharp_right_curve_preserves_right_turn_yaw();
   test_ntp_odom_jump_and_float32_freeze_does_not_stall_rear_clear();
   test_v5_blocked_reversal_and_no_rear_hold_relock();
-  std::cout << "ALL 8 GROUND CONE AVOIDANCE TESTS PASSED.\n";
+  test_v6_corner_cone_keepout_and_no_late_flip_or_stale_ghost();
+  std::cout << "ALL 9 GROUND CONE AVOIDANCE TESTS PASSED.\n";
   return 0;
 }

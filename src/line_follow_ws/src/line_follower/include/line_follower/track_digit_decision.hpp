@@ -216,7 +216,8 @@ inline bool compute_live_target_turn_yaw(
   double yaw_gain,
   double max_yaw_rate,
   double active_turn_dir,
-  double * out_yaw)
+  double * out_yaw,
+  double max_abs_yaw_cap = -1.0)
 {
   if (!out_yaw) {
     return false;
@@ -229,7 +230,10 @@ inline bool compute_live_target_turn_yaw(
     *out_yaw = 0.0;
     return true;
   }
-  *out_yaw = std::clamp(raw_yaw, -max_yaw_rate, max_yaw_rate);
+  const double eff_max = (max_abs_yaw_cap > 0.0)
+    ? std::min(max_yaw_rate, max_abs_yaw_cap)
+    : max_yaw_rate;
+  *out_yaw = std::clamp(raw_yaw, -eff_max, eff_max);
   return false;
 }
 
