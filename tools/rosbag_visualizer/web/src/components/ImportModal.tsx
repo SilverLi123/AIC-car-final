@@ -95,9 +95,9 @@ export function ImportModal({ open, onClose, onImported }: {
                     <div className="name">{bag.name || bag.path} {bag.already_imported && <span className="tag">已导入</span>}</div>
                     <div className="path">{bag.path}</div>
                   </div>
-                  <span className="mono" style={{ fontSize: 10, color: '#8c96a7' }}>{bag.size_mb ? `${bag.size_mb} MB` : ''}</span>
+                  <span className="mono" style={{ fontSize: 10, color: '#9b9ca8' }}>{bag.size_mb ? `${bag.size_mb} MB` : ''}</span>
                   <span className="tag">{bag.storage || '—'}</span>
-                  {bag.error && <span className="tag" style={{ color: '#e2685e' }}>错误</span>}
+                  {bag.error && <span className="tag" style={{ color: '#ff8f85' }}>错误</span>}
                 </label>
               ))}
             </div>
@@ -105,16 +105,16 @@ export function ImportModal({ open, onClose, onImported }: {
           {error && <div className="error-text">{error}</div>}
           {job && (
             <div style={{ marginTop: 12 }}>
-              <div className="mono" style={{ fontSize: 10.5, color: '#8c96a7' }}>{job.message}</div>
+              <div className="mono" style={{ fontSize: 10.5, color: '#9b9ca8' }}>{job.message}</div>
               <div className="progress"><span style={{ width: `${Math.round((job.progress || 0) * 100)}%` }} /></div>
               {job.errors.map((item) => <div className="error-text" key={item.path}>{item.path}: {item.error}</div>)}
             </div>
           )}
           <div className="notice" style={{ marginTop: 14 }}>
             没有实车录包？先在仓库根目录运行
-            <code style={{ color: '#e5b568', margin: '0 4px' }}>python tools/rosbag_visualizer/synthetic_studio.py</code>
+            <code style={{ color: '#d7ff65', margin: '0 4px' }}>python tools/rosbag_visualizer/synthetic_studio.py</code>
             生成 3 份带完整话题的合成示例录包（明确标识 SYNTHETIC），再扫描
-            <code style={{ color: '#e5b568', margin: '0 4px' }}>tools/rosbag_visualizer/sample_data</code>。
+            <code style={{ color: '#d7ff65', margin: '0 4px' }}>tools/rosbag_visualizer/sample_data</code>。
           </div>
         </div>
         <div className="modal-foot">

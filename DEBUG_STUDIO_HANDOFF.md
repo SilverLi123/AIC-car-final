@@ -5,7 +5,11 @@
 
 ## 1. 目标与结论
 
-`tools/rosbag_visualizer/` 已从单一 MP4 回放工具升级为可实际启动、导入录包、交互回放和分析的 **AIC Debug Studio**。核心交付：
+`tools/rosbag_visualizer/` 已从单一 MP4 回放工具升级为可实际启动、导入录包、交互回放和分析的 **AIC Debug Studio**。
+
+界面参考本机 Shiji V5 Spatial Poster 设计系统（深色空间底、荧光绿操作色、紫色海报舞台、米白/柠檬卡片），改造为**卡片式空间工作台**：首页只展示运行概况与 8 张入口卡片，点击任意卡片进入对应模块，详情页用 `← 工作台` 返回，避免把全部信息堆积在同一屏。
+
+核心交付：
 
 - 真实 ROS 2 录包读取：SQLite3、MCAP、消息级/文件级 zstd、分片目录、`metadata.yaml`、`run_meta.json`、随包参数 YAML；不依赖本机 ROS。
 - 统一时间轴回放：播放/暂停、拖动、逐帧前进/后退、0.25×/0.5×/1×/2×/4×、局部循环；视觉、曲线、轨迹、事件同步；HEADER 与 BAG 记录时间分列显示。
@@ -125,7 +129,7 @@ npm run build
 
 ## 6. 示例数据与截图
 
-![AIC Debug Studio 总览](docs/debug_studio/overview.png)
+![AIC Debug Studio 卡片式工作台](docs/debug_studio/home.png)
 
 示例录包（本机生成，非实车）：
 - `tools/rosbag_visualizer/sample_data/demo_ring_baseline`：正常环岛基线，含 YOLO/红障/黄线/END。
@@ -133,7 +137,9 @@ npm run build
 - `tools/rosbag_visualizer/sample_data/demo_fork_baseline`：含 T 区事件。
 
 截图：
-- `docs/debug_studio/overview.png`
+- `docs/debug_studio/home.png`（新版 Shiji 风格卡片工作台）
+- `docs/debug_studio/detail_motion.png`
+- `docs/debug_studio/overview.png`（旧版三栏截图，仅作历史对照）
 - `docs/debug_studio/motion.png`
 - `docs/debug_studio/yolo.png`
 - `docs/debug_studio/vision_grid.png`

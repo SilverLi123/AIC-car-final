@@ -3,24 +3,24 @@ import type { EventItem } from '../types'
 import { eventTone } from './utils'
 
 export const COLORS = {
-  amber: '#e5b568',
-  blue: '#79a8e8',
-  green: '#7fc79b',
-  red: '#e2685e',
-  purple: '#ae8bd8',
-  orange: '#d9895b',
-  muted: '#6f7a8c',
-  grid: '#20252d',
-  text: '#8c96a7',
+  amber: '#d7ff65',
+  blue: '#79dfff',
+  green: '#b8e986',
+  red: '#ff8f85',
+  purple: '#a58cff',
+  orange: '#fbd151',
+  muted: '#8f919c',
+  grid: '#262934',
+  text: '#9b9ca8',
 }
 
 export function baseAxisStyle(unit = '') {
   return {
-    axisLine: { lineStyle: { color: '#2a303a' } },
+    axisLine: { lineStyle: { color: '#353946' } },
     axisTick: { show: false },
-    axisLabel: { color: '#697384', fontSize: 9, fontFamily: 'ui-monospace, monospace' },
-    splitLine: { lineStyle: { color: '#191e25' } },
-    nameTextStyle: { color: '#5c6574', fontSize: 9 },
+    axisLabel: { color: '#858897', fontSize: 9, fontFamily: 'ui-monospace, monospace' },
+    splitLine: { lineStyle: { color: '#20232b' } },
+    nameTextStyle: { color: '#676b7b', fontSize: 9 },
     name: unit,
     nameGap: 8,
   }
@@ -57,8 +57,8 @@ export function timeSeriesOption({
     tooltip: {
       trigger: 'axis',
       backgroundColor: 'rgba(12,15,19,.96)',
-      borderColor: '#2a303a',
-      textStyle: { color: '#e9ebef', fontSize: 10, fontFamily: 'ui-monospace, monospace' },
+      borderColor: '#353946',
+      textStyle: { color: '#f5f5f3', fontSize: 10, fontFamily: 'ui-monospace, monospace' },
       axisPointer: { type: 'line', lineStyle: { color: '#556070', type: 'dashed' } },
       valueFormatter: (value: any) => `${Number(value).toFixed(3)}${unit}`,
     },
@@ -95,7 +95,7 @@ export function timeSeriesOption({
         markLine: {
           silent: true,
           symbol: 'none',
-          lineStyle: { color: '#e5b568', width: 1, type: 'solid' as const },
+          lineStyle: { color: '#d7ff65', width: 1, type: 'solid' as const },
           label: { show: false },
           data: [{ xAxis: current }],
         },
@@ -107,7 +107,7 @@ export function timeSeriesOption({
         markLine: {
           silent: true,
           symbol: 'none',
-          lineStyle: { width: 1, type: 'dotted' as const, color: '#4a5361' },
+          lineStyle: { width: 1, type: 'dotted' as const, color: '#3a3d4a' },
           label: { show: false },
           data: events.slice(0, 24).map((event) => ({
             xAxis: event.t,
@@ -120,7 +120,7 @@ export function timeSeriesOption({
       top: 0,
       right: 8,
       data: series.map((item) => item.name),
-      textStyle: { color: '#8c96a7', fontSize: 9 },
+      textStyle: { color: '#9b9ca8', fontSize: 9 },
       itemWidth: 10,
       itemHeight: 6,
     } : undefined,

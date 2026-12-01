@@ -60,7 +60,7 @@ export function StateView({ bundle, activeAnomaly }: { bundle: RunBundle; active
               const laneEvents = events.filter((event) => lane.kinds.includes(event.kind))
               return (
                 <div key={lane.key} style={{ display: 'flex', alignItems: 'center', gap: 8, height: 26 }}>
-                  <span style={{ width: 78, fontSize: 10, color: '#8c96a7', textAlign: 'right' }}>{lane.label}</span>
+                  <span style={{ width: 78, fontSize: 10, color: '#9b9ca8', textAlign: 'right' }}>{lane.label}</span>
                   <div style={{ position: 'relative', flex: 1, height: 18, background: '#0b0e12', border: '1px solid #1c2129', borderRadius: 2 }}>
                     {laneEvents.map((event, index) => {
                       const left = Math.max(0, Math.min(99.4, (event.t / bundle.duration) * 100))
@@ -75,13 +75,13 @@ export function StateView({ bundle, activeAnomaly }: { bundle: RunBundle; active
                              }} />
                       )
                     })}
-                    <div style={{ position: 'absolute', left: `${(player.t / bundle.duration) * 100}%`, top: -2, bottom: -2, width: 1, background: '#e5b568' }} />
+                    <div style={{ position: 'absolute', left: `${(player.t / bundle.duration) * 100}%`, top: -2, bottom: -2, width: 1, background: '#d7ff65' }} />
                   </div>
                 </div>
               )
             })}
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, height: 26 }}>
-              <span style={{ width: 78, fontSize: 10, color: '#8c96a7', textAlign: 'right' }}>异常推断</span>
+              <span style={{ width: 78, fontSize: 10, color: '#9b9ca8', textAlign: 'right' }}>异常推断</span>
               <div style={{ position: 'relative', flex: 1, height: 18, background: '#0b0e12', border: '1px solid #1c2129', borderRadius: 2 }}>
                 {bundle.anomalies.map((anomaly) => (
                   <div key={anomaly.id} title={`${anomaly.title}\n${anomaly.description}`}
@@ -89,14 +89,14 @@ export function StateView({ bundle, activeAnomaly }: { bundle: RunBundle; active
                        style={{
                          position: 'absolute', left: `${Math.min(99.4, (anomaly.t_start / bundle.duration) * 100)}%`,
                          width: `${Math.max(0.4, Math.min(10, (anomaly.duration / bundle.duration) * 100))}%`,
-                         top: 2, bottom: 2, background: anomaly.severity === 'critical' ? '#e2685e' : '#e5b568',
+                         top: 2, bottom: 2, background: anomaly.severity === 'critical' ? '#ff8f85' : '#d7ff65',
                          opacity: activeAnomaly === anomaly.id ? 1 : 0.62, borderRadius: 2, cursor: 'pointer',
                        }} />
                 ))}
-                <div style={{ position: 'absolute', left: `${(player.t / bundle.duration) * 100}%`, top: -2, bottom: -2, width: 1, background: '#e5b568' }} />
+                <div style={{ position: 'absolute', left: `${(player.t / bundle.duration) * 100}%`, top: -2, bottom: -2, width: 1, background: '#d7ff65' }} />
               </div>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginLeft: 86, marginTop: 4, fontFamily: 'ui-monospace, monospace', fontSize: 9, color: '#5c6574' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginLeft: 86, marginTop: 4, fontFamily: 'ui-monospace, monospace', fontSize: 9, color: '#676977' }}>
               <span>0.0s</span><span>{(bundle.duration / 2).toFixed(1)}s</span><span>{bundle.duration.toFixed(1)}s</span>
             </div>
           </div>
