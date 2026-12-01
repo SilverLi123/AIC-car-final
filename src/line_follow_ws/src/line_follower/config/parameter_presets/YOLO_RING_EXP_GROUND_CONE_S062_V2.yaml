@@ -88,24 +88,24 @@ line_follower_node:
     red_cone_min_bbox_height: 4
 
     enable_soft_red_avoidance: true
-    red_soft_yaw: 0.21
-    red_repulsion_gain: 0.95
+    red_soft_yaw: 0.19
+    red_repulsion_gain: 0.85
     red_near_ratio: 0.18
     red_very_close_ratio: 0.72
     red_corridor_half_width_ratio: 0.30
-    red_soft_curve_yaw_limit: 0.32
-    red_lane_keep_min_factor: 0.68
-    red_edge_guard_start_error: 0.14
-    red_edge_guard_full_error: 0.28
+    red_soft_curve_yaw_limit: 0.28
+    red_lane_keep_min_factor: 0.72
+    red_edge_guard_start_error: 0.12
+    red_edge_guard_full_error: 0.25
     red_edge_guard_min_repulsion: 0.02
     enable_red_zone_cluster: true
     red_zone_min_width_ratio: 0.10
     red_zone_min_pixels: 120
     red_zone_near_ratio: 0.22
-    red_zone_soft_yaw: 0.20
+    red_zone_soft_yaw: 0.18
     red_latch_clear_frames: 7
-    red_soft_speed: 0.26
-    red_min_forward_speed: 0.15
+    red_soft_speed: 0.28
+    red_min_forward_speed: 0.16
     red_enable_intrusion_scaling: true
     red_cone_clear_margin: 0.20
     red_zone_clear_margin: 0.18
@@ -113,10 +113,10 @@ line_follower_node:
     red_zone_return_yaw_limit: 0.20
     red_cone_return_yaw_limit: 0.34
     red_avoid_yaw_slew_rate: 3.4
-    red_avoid_release_hold_sec: 0.48
+    red_avoid_release_hold_sec: 0.45
     red_roi_top_ratio: 0.38
-    red_avoid_max_yaw_rate: 1.45
-    red_avoid_max_lat_accel: 0.38
+    red_avoid_max_yaw_rate: 1.20
+    red_avoid_max_lat_accel: 0.36
     red_avoid_highspeed_slew_ref_speed: 0.30
 
     enable_ground_cone_avoidance: true
@@ -125,13 +125,13 @@ line_follower_node:
     ground_cone_vehicle_half_width: 0.095
     ground_cone_front_overhang: 0.155
     ground_cone_rear_overhang: 0.120
-    ground_cone_safety_margin: 0.025
-    ground_cone_rear_clear_margin: 0.055
-    ground_cone_max_lat_accel: 0.38
-    ground_cone_recovery_sec: 0.45
-    ground_cone_max_pass_speed: 0.60
+    ground_cone_safety_margin: 0.020
+    ground_cone_rear_clear_margin: 0.045
+    ground_cone_max_lat_accel: 0.36
+    ground_cone_recovery_sec: 0.40
+    ground_cone_max_pass_speed: 0.58
     ground_cone_tight_gap_speed: 0.30
-    ground_cone_min_pass_speed: 0.25
+    ground_cone_min_pass_speed: 0.26
     ground_cone_lock_dist: 0.52
     ground_cone_preview_override: false
 
@@ -157,15 +157,15 @@ detection_turn_controller:
     obs_window_size: 10
     zone_gold_cy: 0.66
     turn_cooldown: 1.0
-    turn_duration: 0.27
-    turn_linear: 0.43
-    yaw_gain: 2.50
-    max_yaw_rate: 1.45
+    turn_duration: 0.29
+    turn_linear: 0.42
+    yaw_gain: 2.80
+    max_yaw_rate: 1.55
     turn_direction_sign: -1.0
-    y_align_tolerance: 0.045
-    dual_track_hold_time: 0.30
+    y_align_tolerance: 0.055
+    dual_track_hold_time: 0.12
     border_margin_x: 0.14
-    border_early_margin: 0.05
+    border_early_margin: 0.065
     min_winner_share: 0.50
     min_winner_count: 3
     min_winner_conf: 0.55

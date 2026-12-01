@@ -281,6 +281,48 @@ void test_nominal_clearly_safe_preserves_high_pass_speed()
   std::cout << "[PASS] test_nominal_clearly_safe_preserves_high_pass_speed\n";
 }
 
+void test_inner_curve_left_nominal_does_not_drag_into_cone_or_bypass_lat_cap()
+{
+  // Reproduces 174058 t+48.04s: cone sits on left side (y=+0.20m) with right corridor open,
+  // while inner left curve wants nominal_yaw=+1.60 and road centroid sits far left (lane_err=-0.35).
+  // Car must NOT be dragged full-left (+1.45 rad/s) into the cone/inner border!
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  gca.set_homography(gh);
+  gca.set_config(make_ring_cfg());
+
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.38, 0.20, &u_c, &v_c);
+  ground_to_pixel(gh, 0.38, 0.32, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.38, -0.15, &u_r, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 48.0;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 10.0;
+  in.cone_right_u = u_c + 10.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_speed_mps = 0.48;
+  in.nominal_speed_mps = 0.42;
+  in.nominal_yaw_rps = 1.60;
+  in.line_target_valid = true;
+  in.line_target_u = 0.15 * 640.0;  // lane_err = -0.35
+
+  const GroundConeDecision d = gca.step(in);
+  assert(d.phase == GroundConePhase::LOCKED);
+  assert(d.side == -1);
+  assert(d.yaw < 0.25);  // must steer right/around cone instead of +1.45 left into cone
+  assert(in.odom_speed_mps * std::abs(d.yaw) <= 0.38 * 1.30 + 1e-6);
+  std::cout << "[PASS] test_inner_curve_left_nominal_does_not_drag_into_cone_or_bypass_lat_cap\n";
+}
+
 }  // namespace
 
 int main()
@@ -289,6 +331,7 @@ int main()
   test_rear_clear_hold_and_recovering_respect_physical_lat_accel_cap();
   test_stale_rotated_lane_edges_are_not_carried_across_cones();
   test_nominal_clearly_safe_preserves_high_pass_speed();
-  std::cout << "ALL 4 GROUND CONE AVOIDANCE TESTS PASSED.\n";
+  test_inner_curve_left_nominal_does_not_drag_into_cone_or_bypass_lat_cap();
+  std::cout << "ALL 5 GROUND CONE AVOIDANCE TESTS PASSED.\n";
   return 0;
 }

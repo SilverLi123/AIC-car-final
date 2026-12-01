@@ -595,7 +595,7 @@ private:
       if (ev.crossed || ev.border_ready) {
         ready.push_back(ev);
         max_ready_y = std::max(max_ready_y, ev.cy);
-        if (ev.border_ready && !ev.crossed) {
+        if (ev.border_ready) {
           any_border_urgent = true;
         }
       } else {

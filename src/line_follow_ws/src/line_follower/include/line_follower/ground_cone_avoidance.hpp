@@ -692,7 +692,7 @@ public:
       double yaw_cmd = 0.0;
       apply_yaw_and_speed_limit(
         raw_yaw, in.nominal_speed_mps, dt, 1.25, in.odom_valid, in.odom_speed_mps,
-        true, (std::abs(lane_err) > 0.24), &speed_cmd, &yaw_cmd);
+        true, false, &speed_cmd, &yaw_cmd);
 
       out.phase = phase_;
       out.override_control = true;
@@ -769,25 +769,30 @@ public:
       }
     } else {
       phase_ = GroundConePhase::LOCKED;
-      // Only allow side correction while still well ahead of the cone (>0.50m) so close-range avoidance never oscillates.
-      if (cone_x > 0.50 + config_.front_overhang_m) {
-        if (chosen_side > 0 && left_gap < 0.10 && right_gap > 0.28) {
+      // Allow side correction while ahead of cone (>0.50m) OR if locked corridor became impassably blocked while opposite side is wide open.
+      const double cur_margin = (chosen_side > 0) ? left_margin : right_margin;
+      const double opp_margin = (chosen_side > 0) ? right_margin : left_margin;
+      const bool blocked_reversal =
+        (cone_x >= config_.front_overhang_m + 0.05) &&
+        (cur_margin < -0.05) && (opp_margin > 0.06) && (opp_margin > cur_margin + 0.18);
+      if (cone_x > 0.50 + config_.front_overhang_m || blocked_reversal) {
+        if (chosen_side > 0 && ((left_gap < 0.10 && right_gap > 0.28) || blocked_reversal)) {
           chosen_side = -1;
           side_ = -1;
-        } else if (chosen_side < 0 && right_gap < 0.10 && left_gap > 0.28) {
+        } else if (chosen_side < 0 && ((right_gap < 0.10 && left_gap > 0.28) || blocked_reversal)) {
           chosen_side = 1;
           side_ = 1;
         }
       }
     }
 
-    // 7) Determine optimal lateral target y inside the hard border corridor, using delta-yaw around nominal_yaw_rps.
+    // 7) Determine optimal lateral target y inside the hard border corridor.
     const double chosen_margin = (chosen_side > 0) ? left_margin : right_margin;
     const double ld = std::clamp(std::max(0.28, cone_x), 0.28, 0.65);
     const double kappa_nom = std::clamp(
       in.nominal_yaw_rps / std::max(0.20, std::abs(in.nominal_speed_mps)), -3.5, 3.5);
     const double y_nom_arc = std::clamp(0.5 * kappa_nom * ld * ld, -0.22, 0.22);
-    const double border_inset = std::max(0.06, config_.vehicle_half_width_m - 0.010);
+    const double border_inset = config_.vehicle_half_width_m + 0.020;
     const double border_hard_left = y_road_left - border_inset;
     const double border_hard_right = y_road_right + border_inset;
 
@@ -804,10 +809,14 @@ public:
       delta_y = std::min(0.0, y_goal - y_nom_arc);
       y_target = std::max(border_hard_right, std::min(y_nom_arc, y_goal));
     }
+    if (border_hard_right <= border_hard_left) {
+      y_target = std::clamp(y_target, border_hard_right, border_hard_left);
+    }
 
-    // 8) Delta-yaw residual steering + lateral-accel & squeeze speed law + lane-edge taper.
-    const double delta_kappa = std::clamp((2.0 * delta_y) / (ld * ld), -2.2, 2.2);
-    const double kappa_est = std::abs(kappa_nom + delta_kappa);
+    // 8) Pure-pursuit safe-corridor steering + lateral-accel & squeeze speed law.
+    const double kappa_target = std::clamp(
+      (2.0 * y_target) / (ld * ld), -config_.max_kappa_inv_m, config_.max_kappa_inv_m);
+    const double kappa_est = std::abs(kappa_target);
 
     const double v_lat = std::sqrt(
       config_.max_lat_accel_mps2 / std::max(0.25, kappa_est));
@@ -825,33 +834,20 @@ public:
       0.0;
 
     const double v_ctrl = std::max({0.25, pre_speed, in.odom_speed_mps * 0.75});
-    double delta_yaw = std::clamp(
-      delta_kappa * v_ctrl,
-      -config_.max_avoid_delta_yaw_rps,
-      config_.max_avoid_delta_yaw_rps);
-    if (phase_ == GroundConePhase::PREVIEW) {
-      delta_yaw *= config_.preview_delta_scale;
+    const double pure_pursuit_yaw = kappa_target * v_ctrl;
+    double raw_yaw = pure_pursuit_yaw;
+    if (no_avoid_needed) {
+      raw_yaw = 0.25 * pure_pursuit_yaw + 0.75 * in.nominal_yaw_rps;
     }
 
-    const double lane_err =
-      (in.line_target_valid && homography_.width > 0) ?
-      (in.line_target_u / static_cast<double>(homography_.width) - 0.50) :
-      0.0;
-    if (chosen_side > 0 && lane_err > 0.14) {
-      delta_yaw *= (1.0 - std::clamp((lane_err - 0.14) / 0.12, 0.0, 1.0));
-    } else if (chosen_side < 0 && lane_err < -0.14) {
-      delta_yaw *= (1.0 - std::clamp((-lane_err - 0.14) / 0.12, 0.0, 1.0));
-    }
-
-    const double raw_yaw = in.nominal_yaw_rps + delta_yaw;
     double speed_cmd = pre_speed;
     double yaw_cmd = in.nominal_yaw_rps;
     const bool apply_override =
       (phase_ == GroundConePhase::LOCKED) || config_.preview_override_control;
     if (apply_override) {
       apply_yaw_and_speed_limit(
-        raw_yaw, pre_speed, dt, 1.45, in.odom_valid, in.odom_speed_mps,
-        false, (std::abs(lane_err) > 0.24), &speed_cmd, &yaw_cmd);
+        raw_yaw, pre_speed, dt, 1.30, in.odom_valid, in.odom_speed_mps,
+        false, false, &speed_cmd, &yaw_cmd);
     } else {
       speed_cmd = in.nominal_speed_mps;
       yaw_cmd = in.nominal_yaw_rps;
