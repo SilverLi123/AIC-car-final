@@ -87,13 +87,13 @@ export function TimelineDock({ bundle }: { bundle: RunBundle }) {
       }
       // cursor
       const cx = x(player.t)
-      ctx.strokeStyle = '#e5b568'
+      ctx.strokeStyle = '#d7ff65'
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(cx, 0)
       ctx.lineTo(cx, height)
       ctx.stroke()
-      ctx.fillStyle = '#e5b568'
+      ctx.fillStyle = '#d7ff65'
       ctx.beginPath()
       ctx.arc(cx, 4, 2.5, 0, Math.PI * 2)
       ctx.fill()
@@ -154,7 +154,7 @@ export function TimelineDock({ bundle }: { bundle: RunBundle }) {
                 onPointerMove={(event) => { if (event.buttons === 1) seekFromPointer(event) }} />
       </div>
       <div className="dock-status">
-        <span className="status-item"><span className="status-led" style={{ background: stateValue === 'lost' ? '#e2685e' : stateValue === 'yellow_line_detected' ? '#e5b568' : '#7fc79b' }} />STATE {stateValue || '—'}</span>
+        <span className="status-item"><span className="status-led" style={{ background: stateValue === 'lost' ? '#ff8f85' : stateValue === 'yellow_line_detected' ? '#d7ff65' : '#b8e986' }} />STATE {stateValue || '—'}</span>
         <span className="status-item">SRC {bundle.frame_source || '—'}</span>
         <span className="status-item">PARAMS {bundle.params_source === 'recorded' ? 'SNAPSHOT' : 'DEFAULT'}</span>
         <span className="status-item">DATA {bundle.source === 'synthetic' ? 'SYNTHETIC' : 'RECORDED'}</span>

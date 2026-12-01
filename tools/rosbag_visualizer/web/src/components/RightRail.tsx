@@ -55,10 +55,10 @@ function TrajectoryMini({ bundle }: { bundle: RunBundle }) {
         const point = points.reduce((best, current) => Math.abs(current[0] - nearestEventTime(event)) < Math.abs(best[0] - nearestEventTime(event)) ? current : best, points[0])
         return <circle key={index} cx={sx(point[1])} cy={sy(point[2])} r="2.8" fill={eventTone(event.kind)} opacity="0.9" />
       })}
-      <circle cx={sx(nearest[1])} cy={sy(nearest[2])} r="5" fill="#e5b568" stroke="#171208" strokeWidth="1.5" />
-      <line x1={sx(nearest[1])} y1={sy(nearest[2])} x2={sx(nearest[1]) + Math.cos(-nearest[3]) * 13} y2={sy(nearest[2]) + Math.sin(-nearest[3]) * 13} stroke="#e5b568" strokeWidth="1.5" />
-      <text x="8" y="13" fill="#5c6574" fontSize="8" fontFamily="ui-monospace, monospace">XY / ODOM</text>
-      <text x={width - 8} y={height - 7} textAnchor="end" fill="#5c6574" fontSize="8" fontFamily="ui-monospace, monospace">{fmtMetric(nearest[5], 2)} m</text>
+      <circle cx={sx(nearest[1])} cy={sy(nearest[2])} r="5" fill="#d7ff65" stroke="#171208" strokeWidth="1.5" />
+      <line x1={sx(nearest[1])} y1={sy(nearest[2])} x2={sx(nearest[1]) + Math.cos(-nearest[3]) * 13} y2={sy(nearest[2]) + Math.sin(-nearest[3]) * 13} stroke="#d7ff65" strokeWidth="1.5" />
+      <text x="8" y="13" fill="#676977" fontSize="8" fontFamily="ui-monospace, monospace">XY / ODOM</text>
+      <text x={width - 8} y={height - 7} textAnchor="end" fill="#676977" fontSize="8" fontFamily="ui-monospace, monospace">{fmtMetric(nearest[5], 2)} m</text>
     </svg>
   )
 }
@@ -88,22 +88,22 @@ export function RightRail({ bundle }: { bundle: RunBundle }) {
       <div className="rail-section">
         <div className="rail-title"><span>当前帧决策</span><span className={`state-pill ${stateClass}`}>{stateLabel}</span></div>
         <div className="kv">
-          <span className="k">实际速度</span><span className="v">{fmtMetric(odomV.value, 2)} m/s <span style={{ color: '#5c6574' }}>· {fmtAge(odomV.age)}</span></span>
+          <span className="k">实际速度</span><span className="v">{fmtMetric(odomV.value, 2)} m/s <span style={{ color: '#676977' }}>· {fmtAge(odomV.age)}</span></span>
           <span className="k">实际角速度</span><span className="v">{fmtMetric(odomW.value, 2)} rad/s</span>
           <span className="k">最终指令</span><span className="v">{fmtMetric(cmdV.value, 2)} m/s / {fmtMetric(cmdW.value, 2)}</span>
-          <span className="k">巡线质心</span><span className="v">{fmtMetric(centroidX.value, 3)}, {fmtMetric(centroidY.value, 2)} <span style={{ color: '#5c6574' }}>· {fmtAge(centroidX.age)}</span></span>
+          <span className="k">巡线质心</span><span className="v">{fmtMetric(centroidX.value, 3)}, {fmtMetric(centroidY.value, 2)} <span style={{ color: '#676977' }}>· {fmtAge(centroidX.age)}</span></span>
           <span className="k">图像同步</span><span className={`v ${Math.abs(player.frame?.skew_ms || 0) > 100 ? 'warn' : ''}`}>{player.frame?.skew_ms == null ? '—' : `${player.frame.skew_ms.toFixed(1)} ms`}</span>
           <span className="k">记录 / Header</span><span className="v" style={{ fontSize: 9.5 }}>{player.frame ? `${player.frame.record_t.toFixed(2)} / ${player.frame.header_t == null ? '—' : player.frame.header_t.toFixed(2)} s` : '—'}</span>
         </div>
         {latestDecision && (
           <div style={{ marginTop: 9, paddingTop: 8, borderTop: '1px solid var(--line-soft)' }}>
-            <div style={{ fontSize: 9, color: '#5c6574', letterSpacing: '.1em', marginBottom: 4 }}>最近决策事件</div>
+            <div style={{ fontSize: 9, color: '#676977', letterSpacing: '.1em', marginBottom: 4 }}>最近决策事件</div>
             <div style={{ display: 'flex', gap: 7, alignItems: 'center' }}>
               <span className="dot" style={{ background: eventTone(latestDecision.kind) }} />
               <span style={{ fontSize: 11 }}>{latestDecision.label}</span>
-              <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#5c6574' }}>{latestDecision.t.toFixed(2)}s</span>
+              <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#676977' }}>{latestDecision.t.toFixed(2)}s</span>
             </div>
-            <div style={{ color: '#8c96a7', fontSize: 10, marginTop: 4, lineHeight: 1.45 }}>
+            <div style={{ color: '#9b9ca8', fontSize: 10, marginTop: 4, lineHeight: 1.45 }}>
               {latestDecision.kind === 'digit_turn' && `conf ${latestDecision.metrics.confidence} · share ${latestDecision.metrics.share} · x_diff ${latestDecision.metrics.x_diff}`}
               {latestDecision.kind === 'digit_skip' && `拒绝原因：${latestDecision.metrics.reject_reason}`}
               {latestDecision.kind === 'end_detected' && `blk ${latestDecision.metrics.black_bar_coverage} · END_B ${latestDecision.metrics.end_blue_ratio} · blobs ${latestDecision.metrics.end_white_blobs}`}
@@ -132,11 +132,11 @@ export function RightRail({ bundle }: { bundle: RunBundle }) {
         <div className="rail-title"><span>数据来源</span><span className="tag">只读</span></div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
           <span className="tag confirmed">实车记录</span>
-          <span className="tag" style={{ color: '#79a8e8', borderColor: 'rgba(121,168,232,.32)' }}>离线重建</span>
+          <span className="tag" style={{ color: '#79dfff', borderColor: 'rgba(121,168,232,.32)' }}>离线重建</span>
           <span className="tag inferred">分析推断</span>
           <span className="tag unavailable">不可用</span>
         </div>
-        <div style={{ color: '#5c6574', fontSize: 9.5, lineHeight: 1.5, marginTop: 8 }}>
+        <div style={{ color: '#676977', fontSize: 9.5, lineHeight: 1.5, marginTop: 8 }}>
           视觉与异常指标为离线重建/推断；不能替代实车确认。
         </div>
       </div>

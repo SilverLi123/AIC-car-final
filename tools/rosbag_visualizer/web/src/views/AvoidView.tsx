@@ -113,7 +113,7 @@ function EpisodeDetail({ episode, data, bundle }: { episode: AvoidEpisode; data:
             <div key={index} style={{ border: '1px solid var(--line)', borderRadius: 4, overflow: 'hidden', background: '#07080a', cursor: 'pointer' }}
                  onClick={() => player.seekEvent(frame.t)}>
               <img src={api.frameUrl(bundle.id, frame.i, 'overlay')} style={{ width: '100%', display: 'block' }} />
-              <div className="mono" style={{ fontSize: 9, color: '#5c6574', padding: '3px 5px' }}>t={frame.t.toFixed(2)}s · bottom {fmtMetric(frame.bottom_ratio, 2)} · risk {fmtMetric(frame.risk, 2)}</div>
+              <div className="mono" style={{ fontSize: 9, color: '#676977', padding: '3px 5px' }}>t={frame.t.toFixed(2)}s · bottom {fmtMetric(frame.bottom_ratio, 2)} · risk {fmtMetric(frame.risk, 2)}</div>
             </div>
           ))}
         </div>

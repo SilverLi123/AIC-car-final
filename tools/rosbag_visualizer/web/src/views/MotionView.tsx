@@ -110,7 +110,7 @@ export function MotionView({ bundle }: { bundle: RunBundle }) {
               <>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '2px 2px 2px' }}>
                   <span style={{ fontSize: 11 }}>{selectedSignal.label}</span>
-                  <span className="mono" style={{ fontSize: 9, color: '#5c6574' }}>{selectedSignal.topic || 'derived'} · {selectedSignal.unit || 'normalized'}</span>
+                  <span className="mono" style={{ fontSize: 9, color: '#676977' }}>{selectedSignal.topic || 'derived'} · {selectedSignal.unit || 'normalized'}</span>
                   <span style={{ marginLeft: 'auto' }}><SourceTag source={selectedSignal.source} /></span>
                 </div>
                 <Chart option={selectedOption} className="chart" onEvents={{ click }} />

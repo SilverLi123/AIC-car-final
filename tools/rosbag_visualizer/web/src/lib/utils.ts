@@ -39,20 +39,20 @@ export function nearestPoint(points: [number, number][], target: number): number
 }
 
 export function eventTone(kind: string): string {
-  if (kind === 'yellow_trigger' || kind === 'yellow_stop_start') return '#e8b45a'
-  if (kind === 'end_detected' || kind === 'lap_reset') return '#78c795'
-  if (kind === 'digit_turn' || kind === 'digit_skip' || kind === 'digit_rollover') return '#79a8e8'
-  if (kind === 'reverse_brake' || kind === 'reverse_brake_end') return '#d9895b'
-  if (kind === 't_merge_arm' || kind === 't_merge_wall' || kind === 't_merge_done') return '#b58be0'
+  if (kind === 'yellow_trigger' || kind === 'yellow_stop_start') return '#d7ff65'
+  if (kind === 'end_detected' || kind === 'lap_reset') return '#b8e986'
+  if (kind === 'digit_turn' || kind === 'digit_skip' || kind === 'digit_rollover') return '#79dfff'
+  if (kind === 'reverse_brake' || kind === 'reverse_brake_end') return '#fbd151'
+  if (kind === 't_merge_arm' || kind === 't_merge_wall' || kind === 't_merge_done') return '#a58cff'
   if (kind === 'state' && kind !== 'state') return '#8d99ae'
   if (kind === 'mux') return '#8d99ae'
   return '#8d99ae'
 }
 
 export function severityTone(severity: string): string {
-  if (severity === 'critical') return '#e2685e'
-  if (severity === 'warning') return '#e8b45a'
-  return '#7b8aa3'
+  if (severity === 'critical') return '#ff8f85'
+  if (severity === 'warning') return '#d7ff65'
+  return '#8f919c'
 }
 
 export function sourceLabel(source: string): string {

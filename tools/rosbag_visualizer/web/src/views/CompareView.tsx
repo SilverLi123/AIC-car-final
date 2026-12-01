@@ -92,7 +92,7 @@ export function CompareView({ bundle, runs }: { bundle: RunBundle; runs: RunSumm
                 </button>
               ))}
             </div>
-            {others.length === 0 && <div style={{ color: '#5c6574', fontSize: 11, marginTop: 8 }}>仅导入了一个录包；导入第二个录包后可对比。</div>}
+            {others.length === 0 && <div style={{ color: '#676977', fontSize: 11, marginTop: 8 }}>仅导入了一个录包；导入第二个录包后可对比。</div>}
           </div>
         </Panel>
         {loading && <Spinner label="计算对比指标…" />}
@@ -140,7 +140,7 @@ export function CompareView({ bundle, runs }: { bundle: RunBundle; runs: RunSumm
                       <table className="table">
                         <thead><tr><th>参数</th><th>Baseline</th><th>Experiment</th></tr></thead>
                         <tbody>{diff.params.map((item: any) => (
-                          <tr key={item.key}><td className="mono">{item.key}</td><td className="mono">{String(item.baseline ?? '—')}</td><td className="mono" style={{ color: '#e5b568' }}>{String(item.experiment ?? '—')}</td></tr>
+                          <tr key={item.key}><td className="mono">{item.key}</td><td className="mono">{String(item.baseline ?? '—')}</td><td className="mono" style={{ color: '#d7ff65' }}>{String(item.experiment ?? '—')}</td></tr>
                         ))}</tbody>
                       </table>
                     )}

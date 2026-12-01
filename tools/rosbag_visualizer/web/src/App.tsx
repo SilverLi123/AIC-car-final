@@ -17,10 +17,16 @@ import { StateView } from './views/StateView'
 import { TrajectoryView } from './views/TrajectoryView'
 import { CompareView } from './views/CompareView'
 import { DataView } from './views/DataView'
+import { HomeView } from './views/HomeView'
 
-function StudioBody({ bundle, runs }: { bundle: RunBundle; runs: RunSummary[] }) {
-  const [module, setModule] = useState('overview')
-  const [activeAnomaly, setActiveAnomaly] = useState<string | null>(null)
+function StudioBody({ bundle, runs, module, setModule, activeAnomaly, setActiveAnomaly }: {
+  bundle: RunBundle
+  runs: RunSummary[]
+  module: string
+  setModule: (value: string) => void
+  activeAnomaly: string | null
+  setActiveAnomaly: (value: string | null) => void
+}) {
   const player = usePlayback()
 
   const jumpAnomaly = (anomaly: Anomaly) => {
@@ -34,6 +40,7 @@ function StudioBody({ bundle, runs }: { bundle: RunBundle; runs: RunSummary[] })
   }
 
   const content = (() => {
+    if (module === 'home') return <HomeView bundle={bundle} onOpen={setModule} />
     if (module === 'overview') return <VisionPanel bundle={bundle} />
     if (module === 'vision') return <VisionView bundle={bundle} />
     if (module === 'motion') return <MotionView bundle={bundle} />
@@ -44,6 +51,8 @@ function StudioBody({ bundle, runs }: { bundle: RunBundle; runs: RunSummary[] })
     if (module === 'compare') return <CompareView bundle={bundle} runs={runs} />
     return <DataView bundle={bundle} />
   })()
+
+  if (module === 'home') return <HomeView bundle={bundle} onOpen={setModule} />
 
   const showRail = module === 'overview' || module === 'vision'
   return (
@@ -66,6 +75,8 @@ export default function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [importOpen, setImportOpen] = useState(false)
+  const [module, setModule] = useState('home')
+  const [activeAnomaly, setActiveAnomaly] = useState<string | null>(null)
 
   const refreshRuns = useCallback(async (preferred?: string) => {
     const result = await api.runs()
@@ -84,6 +95,11 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    setModule('home')
+    setActiveAnomaly(null)
+  }, [currentId])
+
+  useEffect(() => {
     if (!currentId) return
     setLoading(true)
     api.run(currentId).then((data) => { setBundle(data); setLoading(false); setError('') })
@@ -99,9 +115,9 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={`app ${module === 'home' && bundle ? 'app-home' : ''}`}>
       <Header runs={runs} currentId={currentId} bundle={bundle} onSelect={setCurrentId}
-              onImport={() => setImportOpen(true)} onExport={exportCsv} />
+              onImport={() => setImportOpen(true)} onExport={exportCsv} onHome={() => setModule('home')} home={module === 'home'} />
       {loading && <div className="main"><Spinner label="正在加载录包分析…" /></div>}
       {!loading && error && <div className="main"><div className="center-screen" style={{ gridColumn: '1 / -1' }}><h1>加载失败</h1><p className="error-text">{error}</p></div></div>}
       {!loading && !error && !bundle && (
@@ -113,7 +129,7 @@ export default function App() {
               <button className="btn primary" onClick={() => setImportOpen(true)}>导入录包</button>
               <button className="btn" onClick={() => refreshRuns()}>刷新</button>
             </div>
-            <p style={{ fontSize: 11, color: '#5c6574' }}>
+            <p style={{ fontSize: 11, color: '#676977' }}>
               生成示例：<code className="kbd">python3 tools/rosbag_visualizer/synthetic_studio.py</code>
             </p>
           </div>
@@ -121,7 +137,8 @@ export default function App() {
       )}
       {!loading && !error && bundle && (
         <PlaybackProvider key={bundle.id} duration={bundle.duration} frames={bundle.frames}>
-          <StudioBody bundle={bundle} runs={runs} />
+          <StudioBody bundle={bundle} runs={runs} module={module} setModule={setModule}
+                      activeAnomaly={activeAnomaly} setActiveAnomaly={setActiveAnomaly} />
         </PlaybackProvider>
       )}
       <ImportModal open={importOpen} onClose={() => setImportOpen(false)} onImported={handleImported} />

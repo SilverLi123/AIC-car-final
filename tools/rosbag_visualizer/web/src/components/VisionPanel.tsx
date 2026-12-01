@@ -117,7 +117,7 @@ export function VisionPanel({ bundle }: { bundle: RunBundle }) {
         <div className="zoom-overlay">
           <div className="zoom-top">
             <strong style={{ fontSize: 12 }}>视觉画面 · {bundle.name}</strong>
-            <span className="mono" style={{ color: '#8c96a7', fontSize: 10 }}>t={player.t.toFixed(3)}s / frame {frameIndex}</span>
+            <span className="mono" style={{ color: '#9b9ca8', fontSize: 10 }}>t={player.t.toFixed(3)}s / frame {frameIndex}</span>
             <span className="tag">点击空白或按 Esc 关闭</span>
             <button className="btn small" style={{ marginLeft: 'auto' }} onClick={() => setZoomed(false)}>关闭</button>
           </div>

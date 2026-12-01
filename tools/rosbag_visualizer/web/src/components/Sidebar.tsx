@@ -23,6 +23,9 @@ export function Sidebar({ bundle, module, onModule, activeAnomaly, onAnomaly }: 
 }) {
   return (
     <aside className="sidebar">
+      <div className="side-section" style={{ paddingBottom: 8 }}>
+        <button className="back-home" onClick={() => onModule('home')}>← 工作台</button>
+      </div>
       <div className="side-section">
         <div className="side-title"><span>模块</span><span>{MODULES.length}</span></div>
         <nav className="nav-list">
@@ -39,7 +42,7 @@ export function Sidebar({ bundle, module, onModule, activeAnomaly, onAnomaly }: 
         <div className="side-title"><span>异常事件</span><span>{bundle.anomalies.length}</span></div>
         <div className="anomaly-scroll">
           {bundle.anomalies.length === 0 && (
-            <div style={{ color: '#5c6574', fontSize: 10.5, lineHeight: 1.6, padding: '4px 2px' }}>
+            <div style={{ color: '#676977', fontSize: 10.5, lineHeight: 1.6, padding: '4px 2px' }}>
               未检出配置规则内的异常。规则阈值可在 studio/rules.yaml 调整。
             </div>
           )}
@@ -71,7 +74,7 @@ export function Sidebar({ bundle, module, onModule, activeAnomaly, onAnomaly }: 
         <div className="side-title"><span>数据完整性</span><span>{Object.values(bundle.availability).filter((a) => a.state !== 'unavailable').length}/{Object.keys(bundle.availability).length}</span></div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
           {Object.entries(bundle.availability).map(([name, item]) => {
-            const tone = item.state === 'recorded' ? '#7fc79b' : item.state === 'reconstructed' ? '#79a8e8' : item.state === 'inferred' ? '#e5b568' : item.state === 'default' ? '#ae8bd8' : '#343b46'
+            const tone = item.state === 'recorded' ? '#b8e986' : item.state === 'reconstructed' ? '#79dfff' : item.state === 'inferred' ? '#d7ff65' : item.state === 'default' ? '#a58cff' : '#343b46'
             return <span key={name} title={`${name}: ${item.state} — ${item.note || ''}`} style={{ width: 9, height: 9, borderRadius: 2, background: tone, opacity: item.state === 'unavailable' ? 0.45 : 0.9 }} />
           })}
         </div>

@@ -7,7 +7,7 @@ import type { DetectionFrame, RunBundle, YoloData } from '../types'
 import { binarySearchFrame, fmtMetric } from '../lib/utils'
 import { COLORS } from '../lib/chartOptions'
 
-const DIGIT_COLORS = ['#e5b568', '#79a8e8', '#7fc79b', '#e2685e', '#ae8bd8', '#d9895b', '#8fd3c7', '#c9c9c9']
+const DIGIT_COLORS = ['#d7ff65', '#79dfff', '#b8e986', '#ff8f85', '#a58cff', '#fbd151', '#8fd3c7', '#c9c9c9']
 
 export function YoloView({ bundle }: { bundle: RunBundle }) {
   const player = usePlayback()
@@ -36,7 +36,7 @@ export function YoloView({ bundle }: { bundle: RunBundle }) {
     animation: false,
     backgroundColor: 'transparent',
     grid: { left: 42, right: 12, top: 18, bottom: 34 },
-    tooltip: { trigger: 'item', backgroundColor: 'rgba(12,15,19,.96)', borderColor: '#2a303a', textStyle: { color: '#e9ebef', fontSize: 10 } },
+    tooltip: { trigger: 'item', backgroundColor: 'rgba(12,15,19,.96)', borderColor: '#353946', textStyle: { color: '#f5f5f3', fontSize: 10 } },
     xAxis: { type: 'value' as const, name: 's', max: bundle.duration, axisLabel: { color: '#697384', fontSize: 9 }, splitLine: { lineStyle: { color: '#191e25' } } },
     yAxis: { type: 'value' as const, min: 0, max: 1, name: 'conf', axisLabel: { color: '#697384', fontSize: 9 }, splitLine: { lineStyle: { color: '#191e25' } } },
     dataZoom: [{ type: 'inside' as const, xAxisIndex: 0 }],
@@ -108,7 +108,7 @@ export function YoloView({ bundle }: { bundle: RunBundle }) {
                   <tbody>
                     {fresh && current?.items.length ? current.items.map((item, i) => (
                       <tr key={i}><td className="mono">{item.label}</td><td className="mono">{item.confidence.toFixed(2)}</td><td className="mono">{item.cx.toFixed(3)}</td><td className="mono">{item.cy.toFixed(3)}</td><td className="mono">{item.w}×{item.h}</td></tr>
-                    )) : <tr><td colSpan={5} style={{ textAlign: 'center', color: '#5c6574' }}>无</td></tr>}
+                    )) : <tr><td colSpan={5} style={{ textAlign: 'center', color: '#676977' }}>无</td></tr>}
                   </tbody>
                 </table>
               </div>

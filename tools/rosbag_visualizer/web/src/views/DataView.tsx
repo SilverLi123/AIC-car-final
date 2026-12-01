@@ -40,7 +40,7 @@ export function DataView({ bundle }: { bundle: RunBundle }) {
                       <td className="mono" style={{ fontSize: 9.5 }}>{topic.type}</td>
                       <td className="mono">{topic.count}</td>
                       <td className="mono">{topic.fps?.toFixed(1)}</td>
-                      <td><span style={{ color: topic.status === 'ok' ? '#7fc79b' : topic.status === 'empty' ? '#5c6574' : '#e2685e' }}>{topic.status}</span>{topic.decode_errors > 0 && <span className="mono" style={{ color: '#e2685e' }}> · {topic.decode_errors} err</span>}</td>
+                      <td><span style={{ color: topic.status === 'ok' ? '#b8e986' : topic.status === 'empty' ? '#676977' : '#ff8f85' }}>{topic.status}</span>{topic.decode_errors > 0 && <span className="mono" style={{ color: '#ff8f85' }}> · {topic.decode_errors} err</span>}</td>
                     </tr>
                   ))}
                 </tbody>
