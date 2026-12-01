@@ -238,6 +238,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("intersection_cooldown", 2.0);
   // 红色避障
   this->declare_parameter("enable_red_filter", false);
+  this->declare_parameter("enable_blue_digit_bridge", false);
   this->declare_parameter("red_h_low_1", 0);
   this->declare_parameter("red_h_high_1", 10);
   this->declare_parameter("red_h_low_2", 160);
@@ -526,6 +527,7 @@ void LineFollowerNode::declare_parameters()
   intersection_turn_duration_ = this->get_parameter("intersection_turn_duration").as_double();
   intersection_cooldown_ = this->get_parameter("intersection_cooldown").as_double();
   enable_red_filter_ = this->get_parameter("enable_red_filter").as_bool();
+  enable_blue_digit_bridge_ = this->get_parameter("enable_blue_digit_bridge").as_bool();
   red_h_low_1_ = this->get_parameter("red_h_low_1").as_int();
   red_h_high_1_ = this->get_parameter("red_h_high_1").as_int();
   red_h_low_2_ = this->get_parameter("red_h_low_2").as_int();
@@ -2488,10 +2490,12 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
 
   cv::Mat red_mask_raw;
   cv::Mat road_mask = binary.clone();
+  cv::Mat hsv_raw;
+  if (enable_red_filter_ || enable_blue_digit_bridge_) {
+    cv::cvtColor(roi, hsv_raw, cv::COLOR_BGR2HSV);
+  }
   if (enable_red_filter_) {
     // 使用未高斯模糊的 ROI 计算原始红色掩码，保留 1cm 细红禁行区条纹
-    cv::Mat hsv_raw;
-    cv::cvtColor(roi, hsv_raw, cv::COLOR_BGR2HSV);
     cv::Mat r1, r2;
     cv::inRange(
       hsv_raw,
@@ -2570,6 +2574,66 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
         if (should_bridge) {
           for (int bx = rx0; bx <= rx1; ++bx) {
             w_ptr[bx] = 255;
+          }
+        }
+      }
+    }
+  }
+
+  if (enable_blue_digit_bridge_ && !hsv_raw.empty()) {
+    // Bridge interior blue digit disks inside the white track so digit circles (6/8/7/3)
+    // do not punch holes in road_mask or kick the line centroid left/right before forks.
+    // Strict width (<=24% cols) and zero-black-border guards prevent bridging black-bordered
+    // center fork islands or exterior blue floor mats.
+    cv::Mat blue_raw, blue_dil, blk_mask;
+    cv::inRange(hsv_raw, cv::Scalar(90.0, 65.0, 45.0), cv::Scalar(135.0, 255.0, 255.0), blue_raw);
+    const cv::Mat k3 = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+    cv::dilate(blue_raw, blue_dil, k3);
+    cv::inRange(hsv_raw, cv::Scalar(0.0, 0.0, 0.0), cv::Scalar(180.0, 100.0, 105.0), blk_mask);
+
+    const int max_digit_w = static_cast<int>(0.24 * static_cast<double>(road_mask.cols));
+    for (int y = 0; y < road_mask.rows; ++y) {
+      const unsigned char * b_ptr = blue_dil.ptr<unsigned char>(y);
+      const unsigned char * k_ptr = blk_mask.ptr<unsigned char>(y);
+      unsigned char * w_ptr = road_mask.ptr<unsigned char>(y);
+      int x = 0;
+      while (x < road_mask.cols) {
+        if (b_ptr[x] == 0) {
+          ++x;
+          continue;
+        }
+        const int bx0 = x;
+        while (x < road_mask.cols && b_ptr[x] != 0) {
+          ++x;
+        }
+        const int bx1 = x - 1;
+        const int bw = bx1 - bx0 + 1;
+        if (bw > max_digit_w || bx0 < 6 || bx1 > road_mask.cols - 7) {
+          continue;
+        }
+        bool white_left = false;
+        int black_left = 0;
+        for (int lx = bx0 - 6; lx < bx0; ++lx) {
+          if (w_ptr[lx] != 0) {
+            white_left = true;
+          }
+          if (k_ptr[lx] != 0) {
+            black_left++;
+          }
+        }
+        bool white_right = false;
+        int black_right = 0;
+        for (int rx = bx1 + 1; rx <= bx1 + 6; ++rx) {
+          if (w_ptr[rx] != 0) {
+            white_right = true;
+          }
+          if (k_ptr[rx] != 0) {
+            black_right++;
+          }
+        }
+        if (white_left && white_right && black_left <= 2 && black_right <= 2) {
+          for (int cx = bx0; cx <= bx1; ++cx) {
+            w_ptr[cx] = 255;
           }
         }
       }

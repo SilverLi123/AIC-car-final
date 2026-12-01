@@ -238,6 +238,7 @@ private:
   // Red obstacle avoidance
   // ============================================================
   bool enable_red_filter_{false};
+  bool enable_blue_digit_bridge_{false};
   int red_h_low_1_{0};
   int red_h_high_1_{10};
   int red_h_low_2_{160};

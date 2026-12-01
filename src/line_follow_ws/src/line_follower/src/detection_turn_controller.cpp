@@ -505,7 +505,7 @@ private:
           active_target_cy_ = std::max(active_target_cy_, live_cy);
           active_target_last_seen_ = now;
           const double err_center = live_cx - 0.50;
-          if (live_cy >= 0.84 && std::abs(err_center) < 0.08) {
+          if (live_cy >= 0.80 && std::abs(err_center) < 0.11) {
             // 目标数字已居中并到达画面底边：转入直行滚压阶段，让前后轴完整压过数字中心
             inlane_rollover_active_ = true;
             turning_cmd_.angular.z = 0.0;
