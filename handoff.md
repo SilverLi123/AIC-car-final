@@ -1,3 +1,98 @@
+# Handoff（2026-12-02 02:10 四模块离线开发版）
+
+> **重要声明**：以下全部代码、单元测试与 ROS Bag 回放验证均在 Mac 开发机离线完成（**非实车测试**），未触动现有实车基线 YAML，也未部署到实车。四个模块开关全部 **默认关闭（`false`）**，在不显式开启时与冻结基线行为完全一致。
+
+## A. 基线冻结与四模块 Commit 总览
+
+- **当前开发主分支**：`main`
+- **冻结基线 Git Tag**：`baseline/unified-ring-fork-20261202` -> Commit `86133ce`（Ring & Fork 统一实车基线：T-merge、Post-Y3 弯道与地面外侧红锥避让已合入 `main`；历史只读 Tag `baseline/dual-20261126` 保持 `6a1303d`，`baseline/fork-s068-v8` 保持不变）
+- **现有基线 YAML**：`YOLO_RING_BASE.yaml`、`YOLO_FORK_BASE.yaml`、`YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml`、`YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml` 等全部 **未修改**。
+
+| 顺序 | 模块 | Commit ID | 核心新增/修改文件 | 默认开关（均为 `false`） | 状态主题（仅开启时发布） |
+| --- | --- | --- | --- | --- | --- |
+| **#2** | **双地图记忆系统**（Unified `TrackMapMemory` + `RingMapMemory` + `ForkMapMemory` 适配） | `6de2991` | `track_map_memory.hpp`, `ring_map_memory.hpp`, `fork_map_memory.hpp`, `line_follower_node.hpp/.cpp`, `tests/test_ring_map_memory.cpp` | `enable_dual_map_memory: false`（辅助：`map_memory_type: "auto"`, `dual_map_memory_shadow_only: true`） | `/track_map_memory/state` |
+| **#1** | **完整终点停车系统**（多角度旋转 `END` + 地面单应锁定 + 制动预测 + 停稳锁存） | `3a08f6b` | `finish_stop_controller.hpp`, `line_follower_node.hpp/.cpp`, `tests/test_finish_stop_controller.cpp` | `enable_finish_stop_controller: false`（辅助：`finish_stop_shadow_only: false`） | `/finish_stop/state` |
+| **#4** | **智能丢线恢复**（`0.60s` 轨迹曲率 + 双地图提示融合 + 三重安全中止 + 余弦平滑回线） | `628f93f` | `line_lost_recovery.hpp`, `line_follower_node.hpp/.cpp`, `tests/test_line_lost_recovery.cpp` | `enable_smart_line_lost_recovery: false` | `/line_lost_recovery/state` |
+| **#3** | **全局动态速度规划**（5+1 通道包络 + 前瞻运动学制动 + 非对称加减速/出弯加速） | `3ca061d` | `dynamic_speed_planner.hpp`, `line_follower_node.hpp/.cpp`, `tests/test_dynamic_speed_planner.cpp` | `enable_dynamic_speed_planner: false` | `/dynamic_speed_planner/state` |
+| **集成** | 四模块联调测试、离线回放脚本与本交接文档 | （本提交 `docs(handoff)`） | `tests/test_four_modules_integration.cpp`, `tools/offline_verify_4modules.py`, `handoff.md` | — | — |
+
+### 完整 ROS 参数列表（全部声明于 `line_follower_node.cpp`）
+
+- **模块 #2（双地图记忆）**：
+  `enable_dual_map_memory` (`false`), `map_memory_type` (`"auto"` / `"ring"` / `"fork"`), `dual_map_memory_shadow_only` (`true`), `dual_map_state_topic` (`"/track_map_memory/state"`)
+- **模块 #1（完整终点停车）**：
+  `enable_finish_stop_controller` (`false`), `finish_stop_shadow_only` (`false`), `finish_stop_arm_likelihood` (`0.40`), `finish_stop_approach_speed_cap` (`0.34`), `finish_stop_brake_decel` (`1.60`), `finish_stop_margin_m` (`0.06`), `finish_stop_settled_sec` (`0.25`), `finish_stop_state_topic` (`"/finish_stop/state"`)
+- **模块 #4（智能丢线恢复）**：
+  `enable_smart_line_lost_recovery` (`false`), `smart_lost_recovery_speed` (`0.22`), `smart_lost_search_speed` (`0.18`), `smart_lost_max_dist_m` (`0.70`), `smart_lost_max_yaw_deg` (`75.0`), `smart_lost_max_time_sec` (`2.20`), `smart_lost_state_topic` (`"/line_lost_recovery/state"`)
+- **模块 #3（全局动态速度规划）**：
+  `enable_dynamic_speed_planner` (`false`), `speed_planner_cruise_speed` (`0.72`), `speed_planner_max_lat_accel` (`0.42`), `speed_planner_plan_decel` (`1.35`), `speed_planner_max_accel` (`1.25`), `speed_planner_exit_boost_accel` (`1.65`), `speed_planner_brake_margin_m` (`0.12`), `speed_planner_state_topic` (`"/dynamic_speed_planner/state"`)
+
+---
+
+## B. 离线 / 单元测试验证结果（Mac 离线执行，非实车验证）
+
+1. **全量 C++17 单测与四模块集成测试（`g++ -std=c++17 -O2 -Wall -Wextra`，零警告）**：**16/16 二进制全部通过**
+   - `test_ring_map_memory`：4/4 PASS
+   - `test_fork_map_memory`：6/6 PASS
+   - `test_finish_stop_controller`：3/3 PASS
+   - `test_line_lost_recovery`：4/4 PASS
+   - `test_dynamic_speed_planner`：4/4 PASS
+   - `test_four_modules_integration`：2/2 PASS（覆盖 Ring 10.1m 全程+丢线恢复+22° END 制动停稳，及 Fork END 锁存时智能丢线自动让权）
+   - 其余 10 项既有核心 C++ 单测（`test_digit_decision_logic`、`test_ground_cone_avoidance` 等）全部 PASS
+2. **全量 Python 一致性与回归测试（`python3 -m unittest discover -s tests -p 'test_*.py' -v`）**：**31/31 OK**（验证全部参数 `declare/get` 一致性、括号配对、既有 YAML 与 `YOLO_RING_BASE` / `YOLO_FORK_BASE` 不变量未被破坏）
+3. **本地真实 ROS Bag 离线回放与多角度图像检测（`python3 tools/offline_verify_4modules.py`）**：
+   - **Ring V7（2 圈，1249 odom 样本）**：10 个地图路段单调递进（`MAP_SEGMENTS=10`, `FIN_PROB_MAX=1.0`, `FIN_DIST_MIN=0.0m`）；注入弯中 0.25m 丢线转向方向匹配 `10/10`、正常 `REJOINS=1`、零误中止 `ABORTS=0`；动态速度平均由 `0.513 -> 0.605 m/s`（直道均速 `0.628 m/s`，弯道均速 `0.592 m/s`，出弯加速触发 `11` 次）。
+   - **Fork V4（2 圈实包 + `/image_raw`）**：`MAP_SEGMENTS=6`, `FIN_PROB_MAX=0.95`, `FIN_DIST_MIN=0.0m`；动态速度均速 `0.512 -> 0.538 m/s`（直道 `0.621 m/s`，急弯 `0.499 m/s`，出弯加速 `6` 次）；多角度旋转黑杠+`END` 检测在 L1+L2 终点窗分别命中 `0°=122`、`+20°=122`、`-20°=124` 帧，且非终点 `Y3` 窗零误报（`Y3 false_positives=0`）。
+   - **Fork V9（内道 T 口+红锥实包）**：注入丢线转向方向匹配 `10/10`、`REJOINS=1`、`ABORTS=0`；动态直道 `0.629 m/s`、弯道 `0.574 m/s`。
+
+---
+
+## C. 已知风险与实车注意事项
+
+1. **尚未做 RDK X5 车端 `colcon build` 与实车闭环运行**：当前仅在 macOS 用 `g++ -std=c++17` 编译验证纯算法头与 Python 逻辑一致；上车后第一步必须先 `colcon build --packages-select line_follower` 验证 ROS 2 全节点编译通过。
+2. **地面单应标定依赖（模块 #1）**：`FinishStopController` 使用地面单应矩阵估算终点黑杠前向距离；若车端摄像头俯仰角曾改动，须核对 `ground_cone_calibration_file`（或重新运行标定），否则建议先跑 `finish_stop_shadow_only: true` 看预测 `drem` 是否吻合实测。
+3. **赛场逆光 / 反光对蓝色 `END` 字样阈值的影响（模块 #1）**：多角度检测器复用 `S=65..255, V=45..255, H=90..135` 蓝色和白色字斑块阈值；强反光时可通过原有 `finish_end_blue_min_ratio` / `finish_black_bar_min_cov` 微调，黄线永停与原两层视觉判停仍作为独立兜底保留。
+4. **智能丢线安全中止锁存（模块 #4）**：一旦触发 `SAFETY_ABORT`（`ds > 0.70m` 或 `|dyaw| > 75°` 或 `dt > 2.20s`），小车会强制停住并保持锁存，需在手柄/键盘按空格暂停再恢复（`start_enabled: false -> true`）解锁继续；首次上车测试时注意空旷安全区。
+5. **动态提速渐进验证（模块 #3）**：默认 `speed_planner_cruise_speed: 0.72` 高于当前实测基线（Ring `0.62` / Fork `0.68`），建议明天验收时先用 `0.64 -> 0.68 -> 0.72` 阶梯加严测试，重点观察 Ring S 弯外侧红锥与 Fork Post-Y3 发卡弯处 `DynamicSpeedPlanner` 与 `GroundConeAvoidance` 的衔接。
+6. **本地 `.cache/` 目录保留**：`tools/rosbag_visualizer/.cache/` 内含本地分析 ROS Bag，严禁随意清理。
+
+---
+
+## D. 回退方法（任意粒度秒级恢复）
+
+- **单模块运行时关闭（零代码改动）**：在启动 YAML 中把对应开关改回 `false` 或直接使用原始未修改的基线 YAML（如 `YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml` / `YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml`）重启节点。
+- **回退单个模块源码**：按 Commit ID 反向提交即可，例如 `git revert 3ca061d`（仅撤回模块 #3）。
+- **整仓一键回到冻结基线**：`git checkout baseline/unified-ring-fork-20261202`（随后在车端重新 `colcon build --packages-select line_follower`）。
+
+---
+
+## E. 实车分步验收清单（明天按 `2 → 1 → 4 → 3` 顺序执行）
+
+> 车端同步与首次编译（开跑前执行一次）：
+> ```bash
+> cd /home/sunrise/aic_car_v2_20261126 && git pull origin main && \
+> bash -c 'source /opt/ros/humble/setup.bash && colcon build --base-paths src/line_follow_ws/src --packages-select line_follower'
+> ```
+> 下述命令均通过基于未改动的现役基线 YAML（Ring：`YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml`；Fork：`YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml`）临时追加开关参数到 `/tmp/accept_*.yaml` 来启动，确保仓库内基线 YAML 全程干净。
+
+### 第 1 步：模块 #2 — 双地图记忆系统（Shadow 观测 -> 验证段定位）
+- [ ] **Ring Shadow 验证**：发车前切换 `/tmp/accept_m2_ring.yaml`，跑完整 1 圈，确认原巡线/避障/停车行为零变化，且 `ros2 topic echo /track_map_memory/state` 依次走完 `START_CORRIDOR -> PAIR1 -> R1 -> ... -> FINISH_APPROACH` 并在终点 `finish_zone_likelihood >= 0.80`。
+- [ ] **Fork Shadow 验证**：用 `/tmp/accept_m2_fork.yaml` 跑 1 圈，确认内/外支路与 `T_MERGE` 提示正确、`lost_line_recovery_hint_dir` 无反向跳变。
+
+### 第 2 步：模块 #1 — 完整终点停车系统（先 Shadow 对距 -> 再 Active 接管实停）
+- [ ] **Shadow 对距**：在仅含终点停车的配置中先加 `finish_stop_shadow_only: true`，观察日志 `[FinishStop SHADOW] IDLE -> ARMED -> END_LOCKED` 时 `drem` 与实测刹车距离误差在 `±0.15m` 内，且赛道中段（非终点黄线）零误锁 `END_LOCKED`。
+- [ ] **Active 实停（斜进终点验证）**：切 `finish_stop_shadow_only: false`，分别以正入与斜入约 `15–20°` 冲线，`END_LOCKED -> BRAKING -> SETTLED` 准确停在黄线与黑杠前，零滑行冲过蓝底 `END` 区。
+
+### 第 3 步：模块 #4 — 智能丢线恢复（强反光/人工遮挡测试）
+- [ ] 在直道与弯道各人为制造约 `0.3s` 赛道短暂遮挡/丢线，观察 `[LineLostRecovery]` 进入 `COAST_TRAJ` 按弯道/地图方向滑行并在重见赛道后通过 `REJOIN_BLEND` 平顺切回，不出现猛甩头。
+- [ ] 故意将车抱离赛道测试安全退出：当里程 `>0.70m`、偏航 `>75°` 或耗时 `>2.20s` 时准确进入 `SAFETY_ABORT` 并发 `/cmd_vel_stop` 刹停；按空格暂停再恢复可正常重新发车。
+
+### 第 4 步：模块 #3 — 全局动态速度规划（阶梯提速验证 `0.64 -> 0.68 -> 0.72`）
+- [ ] 先设 `speed_planner_cruise_speed: 0.64`，配合模块 `#2 + #1 + #4` 跑通全圈，确认 `ros2 topic echo /dynamic_speed_planner/state` 在直道显示 `CRUISE`/`SLEW`、进弯前显示 `BRAKE`、弯心显示 `CURV`、过红锥主动受 `CONE` 约束。
+- [ ] 依次提升 `speed_planner_cruise_speed` 至 `0.68`、目标 `0.72`，对比圈速与过弯/过锥稳定性（要求 0 撞锥、终点仍稳停），保存最终实车最优参数为明天的新实验预设。
+
+---
+
 # Handoff（2026-11-30 21:30）
 
 ## 1. 当前基线状态
