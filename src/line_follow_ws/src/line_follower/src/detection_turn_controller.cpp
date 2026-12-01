@@ -276,22 +276,32 @@ private:
     hold_active_ = false;
   }
 
-  void publish_digit_slowdown(bool active)
+  void publish_digit_slowdown(bool active, bool force_off = false)
   {
     if (!digit_slowdown_pub_) {
       digit_slowdown_active_ = false;
+      digit_slowdown_hold_until_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
       return;
     }
+    const rclcpp::Time now = this->now();
     if (active) {
+      digit_slowdown_hold_until_ = now + rclcpp::Duration::from_seconds(0.28);
       std_msgs::msg::Bool msg;
       msg.data = true;
       digit_slowdown_pub_->publish(msg);
       digit_slowdown_active_ = true;
-    } else if (digit_slowdown_active_) {
+    } else if (!force_off && digit_slowdown_active_ && now < digit_slowdown_hold_until_) {
       std_msgs::msg::Bool msg;
-      msg.data = false;
+      msg.data = true;
       digit_slowdown_pub_->publish(msg);
+    } else {
+      if (digit_slowdown_active_) {
+        std_msgs::msg::Bool msg;
+        msg.data = false;
+        digit_slowdown_pub_->publish(msg);
+      }
       digit_slowdown_active_ = false;
+      digit_slowdown_hold_until_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     }
   }
 
@@ -318,7 +328,7 @@ private:
       yellow_stopped_ = false;
       has_yellow_resume_ = false;
       turn_cooldown_until_ = this->now();
-      publish_digit_slowdown(false);
+      publish_digit_slowdown(false, true);
     }
   }
 
@@ -353,7 +363,7 @@ private:
       target_tracking_centered_ = false;
       active_target_cx_rate_ = 0.0;
       turn_cooldown_until_ = this->now();
-      publish_digit_slowdown(false);
+      publish_digit_slowdown(false, true);
     } else if (s == "tracking") {
       if (yellow_stopped_) {
         yellow_stopped_ = false;
@@ -390,7 +400,7 @@ private:
 
     if ((require_start_signal_ && !start_enabled_) || yellow_stopped_) {
       clear_tracks();
-      publish_digit_slowdown(false);
+      publish_digit_slowdown(false, true);
       return;
     }
 
@@ -413,7 +423,7 @@ private:
       return;
     }
     if (turning_) {
-      publish_digit_slowdown(false);
+      publish_digit_slowdown(false, true);
       if (!inlane_centering_active_ && target_tracking_active_ &&
           now < turning_end_time_)
       {
@@ -600,14 +610,14 @@ private:
       return;
     }
     if (now < turn_cooldown_until_) {
-      publish_digit_slowdown(false);
+      publish_digit_slowdown(false, true);
       return;
     }
 
     const bool centroid_valid =
       (now - last_centroid_time_).seconds() <= centroid_timeout_;
     if (!centroid_valid) {
-      publish_digit_slowdown(false);
+      publish_digit_slowdown(false, true);
       return;
     }
 
@@ -628,7 +638,7 @@ private:
     std::vector<bool> track_used(tracks_.size(), false);
     for (const auto & target : msg->targets) {
       for (const auto & roi : target.rois) {
-        if (roi.rect.width <= 0 || roi.rect.height <= 0 || roi.confidence < conf_threshold_) {
+        if (roi.rect.width <= 0 || roi.rect.height <= 0) {
           continue;
         }
         const int digit = parse_digit_label(roi.type);
@@ -641,8 +651,13 @@ private:
         const double cy = std::clamp(
           (static_cast<double>(roi.rect.y_offset) + static_cast<double>(roi.rect.height) * 0.5) / frame_h,
           0.0, 1.0);
-        if (cy >= digit_slowdown_min_y_ && cy <= 0.90) {
+        if (roi.confidence >= std::min(0.22, conf_threshold_) &&
+            cy >= digit_slowdown_min_y_ && cy <= 0.92)
+        {
           any_digit_for_slowdown = true;
+        }
+        if (roi.confidence < conf_threshold_) {
+          continue;
         }
         if (cy < min_track_y_) {
           continue;
@@ -899,7 +914,7 @@ private:
     const rclcpp::Time & now, const TrackEval & winner, double y_ref, int ready_count,
     double winner_cx_rate = 0.0)
   {
-    publish_digit_slowdown(false);
+    publish_digit_slowdown(false, true);
     const double sec_since_yellow =
       has_yellow_resume_ ? (now - last_yellow_resume_time_).seconds() : 1e9;
     const bool allow_inlane =
@@ -1217,6 +1232,7 @@ private:
   std::string digit_slowdown_topic_{"line_follower/digit_slowdown"};
   double digit_slowdown_min_y_{0.44};
   bool digit_slowdown_active_{false};
+  rclcpp::Time digit_slowdown_hold_until_{0, 0, RCL_ROS_TIME};
   bool require_start_signal_{true};
 
   // State
