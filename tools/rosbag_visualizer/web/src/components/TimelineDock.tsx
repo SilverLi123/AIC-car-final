@@ -1,165 +1,132 @@
-import { useEffect, useRef } from 'react'
-import { Chart } from './Chart'
+import { useId, useMemo, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { usePlayback } from '../lib/playback'
-import { timeSeriesOption, COLORS } from '../lib/chartOptions'
+import { fmtClock } from '../lib/utils'
+import type { ReviewEvent } from '../lib/reviewEvents'
 import type { RunBundle } from '../types'
-import { eventTone, fmtClock } from '../lib/utils'
+import { Icon } from './Icon'
 
-export function TimelineDock({ bundle }: { bundle: RunBundle }) {
-  const player = usePlayback()
-  const canvas = useRef<HTMLCanvasElement>(null)
-  const speed = bundle.series.odom_v?.points || []
-  const cmd = bundle.series.cmd_v?.points || []
-  const yaw = bundle.series.cmd_w?.points || []
-  const events = bundle.events
+const SPEEDS = [0.25, 0.5, 1, 2, 4]
 
-  const speedOption = timeSeriesOption({
-    series: [
-      { name: '实际', color: COLORS.green, data: speed },
-      { name: '指令', color: COLORS.amber, data: cmd, dashed: true },
-    ],
-    current: player.t,
-    start: 0,
-    end: bundle.duration,
-    unit: 'm/s',
-    zoom: false,
-  })
-  const yawOption = timeSeriesOption({
-    series: [{ name: '指令角速度', color: COLORS.blue, data: yaw }],
-    current: player.t,
-    start: 0,
-    end: bundle.duration,
-    unit: 'rad/s',
-    zoom: false,
-  })
+function axisTicks(duration: number) {
+  if (duration <= 0) return [0]
+  const target = duration / 4
+  const base = Math.max(0.1, 10 ** Math.floor(Math.log10(target)))
+  const step = ([1, 2, 2.5, 5, 10].find((factor) => factor * base >= target) ?? 10) * base
+  const ticks = [0]
+  for (let tick = step; tick <= duration - step * 0.65; tick += step) ticks.push(tick)
+  return [...ticks, duration]
+}
 
-  useEffect(() => {
-    const element = canvas.current
-    if (!element) return
-    const draw = () => {
-      const dpr = window.devicePixelRatio || 1
-      const rect = element.getBoundingClientRect()
-      element.width = Math.max(1, Math.round(rect.width * dpr))
-      element.height = Math.max(1, Math.round(rect.height * dpr))
-      const ctx = element.getContext('2d')
-      if (!ctx) return
-      ctx.scale(dpr, dpr)
-      const width = rect.width
-      const height = rect.height
-      ctx.clearRect(0, 0, width, height)
-      ctx.fillStyle = '#0c0f13'
-      ctx.fillRect(0, 0, width, height)
-      const pad = 10
-      const plotH = height - 14
-      const duration = Math.max(0.01, bundle.duration)
-      const x = (t: number) => pad + (t / duration) * (width - pad * 2)
-      // loop range
-      if (player.loop) {
-        ctx.fillStyle = 'rgba(229,181,104,.08)'
-        ctx.fillRect(x(player.loop.start), 2, x(player.loop.end) - x(player.loop.start), height - 4)
-      }
-      // speed curve
-      if (speed.length > 1) {
-        const values = speed.map((p) => p[1])
-        const max = Math.max(0.2, ...values)
-        ctx.beginPath()
-        ctx.strokeStyle = 'rgba(127,199,155,.5)'
-        ctx.lineWidth = 1
-        speed.forEach((point, index) => {
-          const px = x(point[0])
-          const py = height - 6 - (point[1] / max) * plotH
-          if (index === 0) ctx.moveTo(px, py)
-          else ctx.lineTo(px, py)
-        })
-        ctx.stroke()
-      }
-      // events
-      for (const event of events) {
-        const px = x(event.t)
-        const tone = eventTone(event.kind)
-        const important = ['yellow_trigger', 'digit_turn', 'end_detected', 't_merge_done', 'reverse_brake', 'state'].includes(event.kind)
-        if (!important) continue
-        ctx.fillStyle = tone
-        ctx.globalAlpha = event.kind === 'state' ? 0.45 : 0.95
-        const h = event.kind === 'state' ? 5 : 9
-        ctx.fillRect(Math.round(px), 2, event.kind === 'state' ? 1 : 2, h)
-        ctx.globalAlpha = 1
-      }
-      // cursor
-      const cx = x(player.t)
-      ctx.strokeStyle = '#d7ff65'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(cx, 0)
-      ctx.lineTo(cx, height)
-      ctx.stroke()
-      ctx.fillStyle = '#d7ff65'
-      ctx.beginPath()
-      ctx.arc(cx, 4, 2.5, 0, Math.PI * 2)
-      ctx.fill()
+function SpeedTrace({ duration, points }: { duration: number; points: [number, number][] }) {
+  const trace = useMemo(() => {
+    let min = 0, max = 0.1
+    for (const [, value] of points) {
+      min = Math.min(min, value)
+      max = Math.max(max, value)
     }
-    draw()
-    const observer = new ResizeObserver(draw)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [bundle.duration, events, player.loop, player.t, speed])
+    const path = points.map(([t, v]) =>
+      `${(t / duration * 1000).toFixed(2)},${(48 - (v - min) / (max - min) * 44).toFixed(2)}`,
+    ).join(' ')
+    return { path, max: max.toFixed(2), min: min.toFixed(2) }
+  }, [duration, points])
+  return (
+    <div className="speed-trace">
+      <div><span>实测速度</span><span>{trace.min} 至 {trace.max} m/s</span></div>
+      <svg viewBox="0 0 1000 50" preserveAspectRatio="none" role="img" aria-label="全程实测速度曲线">
+        <polyline points={trace.path} fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+      </svg>
+    </div>
+  )
+}
 
-  const seekFromPointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
-    player.seekEvent(ratio * bundle.duration)
-  }
-
-  let stateValue = ''
-  for (const point of bundle.series.state?.points || []) if (point[0] <= player.t) stateValue = String(point[1])
+export function TimelineDock({ bundle, markers, selectedId, onEvent }: {
+  bundle: RunBundle
+  markers: ReviewEvent[]
+  selectedId: string | null
+  onEvent: (event: ReviewEvent) => void
+}) {
+  const player = usePlayback()
+  const [curveOpen, setCurveOpen] = useState(false)
+  const titleId = useId()
+  const scrubId = useId()
+  const duration = bundle.duration
+  const speed = bundle.series.odom_v?.points
+  const ratio = (t: number) => duration > 0 ? Math.min(100, Math.max(0, t / duration * 100)) : 0
+  const loop = player.loop
+  const canPlay = duration > 0
+  const ticks = useMemo(() => axisTicks(duration), [duration])
 
   return (
-    <div className="dock">
-      <div className="dock-controls">
+    <section className="timeline" aria-labelledby={titleId}>
+      <div className="timeline-header">
+        <h2 id={titleId}>时间轴</h2>
+        {canPlay && !!speed?.length && (
+          <button type="button" className="quiet-button" aria-expanded={curveOpen} onClick={() => setCurveOpen(!curveOpen)}>
+            <Icon name="curve" />速度曲线<Icon name="chevron" size={13} />
+          </button>
+        )}
+      </div>
+      {curveOpen && canPlay && !!speed?.length && <SpeedTrace duration={duration} points={speed} />}
+      <div className="timeline-scrub">
+        <div className="timeline-scale" style={{ '--position': `${ratio(player.t)}%` } as CSSProperties}>
+          <div className="timeline-track" aria-hidden="true">
+            <div className="timeline-progress" />
+            {loop && <div className="timeline-loop" style={{ left: `${ratio(loop.start)}%`, width: `${ratio(loop.end) - ratio(loop.start)}%` }} />}
+            <div className="timeline-playhead" />
+          </div>
+          <label className="sr-only" htmlFor={scrubId}>回放时刻</label>
+          <input id={scrubId} className="timeline-range" type="range" min={0} max={duration || 1} step="any"
+                 disabled={!canPlay} value={player.t} aria-valuetext={fmtClock(player.t)}
+                 onChange={(event) => player.seekEvent(event.currentTarget.valueAsNumber)} />
+          <div className="timeline-markers">
+            {markers.map((event) => (
+              <button key={event.id} type="button" className="timeline-marker" data-tone={event.tone}
+                      style={{ left: `${ratio(event.time)}%` }} aria-pressed={selectedId === event.id}
+                      title={`${event.title} · ${fmtClock(event.time)}`}
+                      aria-label={`定位到${event.title}，${fmtClock(event.time)}`}
+                      onClick={() => onEvent(event)} />
+            ))}
+          </div>
+        </div>
+        <div className="timeline-axis" aria-hidden="true">
+          {ticks.map((tick) => (
+            <span key={tick} style={{ left: `${ratio(tick)}%` }}>{fmtClock(tick).replace(/\.00$/, '')}</span>
+          ))}
+        </div>
+      </div>
+      <div className="timeline-controls">
         <div className="transport">
-          <button title="上一帧 (←)" onClick={() => player.stepFrame(-1)}>⏴</button>
-          <button className="play" title="播放/暂停 (空格)" onClick={player.toggle}>{player.playing ? '❚❚' : '▶'}</button>
-          <button title="下一帧 (→)" onClick={() => player.stepFrame(1)}>⏵</button>
+          <button type="button" className="transport-step" aria-label="上一帧" title="上一帧（←）"
+                  disabled={!bundle.frames.length || player.frameIndex === 0} onClick={() => player.stepFrame(-1)}>
+            <Icon name="previous" />
+          </button>
+          <button type="button" className="transport-play" aria-label={player.playing ? '暂停' : '播放'}
+                  title="播放或暂停（空格）" disabled={!canPlay} onClick={player.toggle}>
+            <Icon name={player.playing ? 'pause' : 'play'} size={21} />
+          </button>
+          <button type="button" className="transport-step" aria-label="下一帧" title="下一帧（→）"
+                  disabled={!bundle.frames.length || player.frameIndex === bundle.frames.length - 1} onClick={() => player.stepFrame(1)}>
+            <Icon name="next" />
+          </button>
         </div>
-        <div className="time-readout">{fmtClock(player.t)} <span className="total">/ {fmtClock(bundle.duration)}</span></div>
-        <select className="speed-select" value={player.speed} onChange={(event) => player.setSpeed(Number(event.target.value))}>
-          {[0.25, 0.5, 1, 2, 4].map((value) => <option key={value} value={value}>{value}x</option>)}
-        </select>
-        <button className={`btn small ${player.loop ? 'primary' : ''}`}
-                title="以当前时刻为起点循环 5 秒"
-                onClick={() => player.setLoop(player.loop ? null : { start: player.t, end: Math.min(bundle.duration, player.t + 5) })}>
-          {player.loop ? `循环 ${fmtClock(player.loop.start)}–${fmtClock(player.loop.end)}` : '局部循环'}
-        </button>
-        <div className="dock-spacer" />
-        <div className="dock-statusline">
-          <span>FRAME {player.frameIndex + 1}/{bundle.frames.length || 0}</span>
-          <span>SKEW {player.frame?.skew_ms == null ? '—' : `${player.frame.skew_ms.toFixed(1)}ms`}</span>
-          <span>EVENT {events.length}</span>
-          <span>ANOMALY {bundle.anomalies.length}</span>
+        <div className="time-readout">{fmtClock(player.t)} <span>/ {fmtClock(duration)}</span></div>
+        <div className="timeline-options">
+          <label className="speed-select-wrap">
+            <span className="sr-only">播放倍速</span>
+            <select value={player.speed} disabled={!canPlay} onChange={(event) => player.setSpeed(Number(event.target.value))}>
+              {SPEEDS.map((value) => <option key={value} value={value}>{value}×</option>)}
+            </select>
+            <Icon name="chevron" size={13} />
+          </label>
+          <button type="button" className="quiet-button timeline-loop-button" aria-pressed={!!loop}
+                  disabled={!loop && player.t >= duration} title="从当前时刻起循环播放 5 秒"
+                  aria-label={loop ? '关闭局部循环' : '局部循环'}
+                  onClick={() => player.setLoop(loop ? null : { start: player.t, end: Math.min(duration, player.t + 5) })}>
+            <Icon name="loop" /><span>{loop ? '循环中' : '局部循环'}</span>
+          </button>
         </div>
       </div>
-      <div className="dock-charts">
-        <div className="mini-chart">
-          <span className="mini-chart-label">线速度 m/s · 实际 / 指令</span>
-          <Chart option={speedOption} className="chart" onEvents={{ click: (params: any) => { const value = params?.value?.[0] ?? params?.axisValue; if (typeof value === 'number') player.seekEvent(value) } }} />
-        </div>
-        <div className="mini-chart">
-          <span className="mini-chart-label">角速度 rad/s · 最终指令</span>
-          <Chart option={yawOption} className="chart" onEvents={{ click: (params: any) => { const value = params?.value?.[0] ?? params?.axisValue; if (typeof value === 'number') player.seekEvent(value) } }} />
-        </div>
-      </div>
-      <div className="scrub-wrap">
-        <canvas ref={canvas} className="scrub-canvas"
-                onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); seekFromPointer(event) }}
-                onPointerMove={(event) => { if (event.buttons === 1) seekFromPointer(event) }} />
-      </div>
-      <div className="dock-status">
-        <span className="status-item"><span className="status-led" style={{ background: stateValue === 'lost' ? '#ff8f85' : stateValue === 'yellow_line_detected' ? '#d7ff65' : '#b8e986' }} />STATE {stateValue || '—'}</span>
-        <span className="status-item">SRC {bundle.frame_source || '—'}</span>
-        <span className="status-item">PARAMS {bundle.params_source === 'recorded' ? 'SNAPSHOT' : 'DEFAULT'}</span>
-        <span className="status-item">DATA {bundle.source === 'synthetic' ? 'SYNTHETIC' : 'RECORDED'}</span>
-        <span className="status-item" style={{ marginLeft: 'auto' }}>空格 播放/暂停 · ←/→ 逐帧 · Shift+←/→ 1s · Home/End</span>
-      </div>
-    </div>
+    </section>
   )
 }

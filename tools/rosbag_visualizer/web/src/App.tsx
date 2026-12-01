@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api } from './api'
 import { Header } from './components/Header'
+import { Icon } from './components/Icon'
 import { ImportModal } from './components/ImportModal'
 import { PlaybackProvider, usePlayback } from './lib/playback'
-import { Sidebar } from './components/Sidebar'
+import { ANALYSIS, buildReviewEvents, type ReviewEvent, type StudioView } from './lib/reviewEvents'
 import { RightRail } from './components/RightRail'
 import { TimelineDock } from './components/TimelineDock'
 import { VisionPanel } from './components/VisionPanel'
 import { Spinner } from './components/UI'
-import type { Anomaly, RunBundle, RunSummary } from './types'
+import type { RunBundle, RunSummary } from './types'
 import { MotionView } from './views/MotionView'
 import { VisionView } from './views/VisionView'
 import { YoloView } from './views/YoloView'
@@ -18,53 +19,65 @@ import { TrajectoryView } from './views/TrajectoryView'
 import { CompareView } from './views/CompareView'
 import { DataView } from './views/DataView'
 import { HomeView } from './views/HomeView'
+import { CarBagsView } from './views/CarBagsView'
 
-function StudioBody({ bundle, runs, module, setModule, activeAnomaly, setActiveAnomaly }: {
+function CameraAnalysis({ bundle, module }: { bundle: RunBundle; module: 'vision' | 'overview' }) {
+  const [telemetryOpen, setTelemetryOpen] = useState(false)
+
+  return (
+    <div className="camera-analysis">
+      <div className="camera-analysis-header">
+        <h2>{ANALYSIS[module]}</h2>
+        <button className="quiet-button" type="button" aria-expanded={telemetryOpen} onClick={() => setTelemetryOpen(!telemetryOpen)}>
+          帧内遥测<Icon name="chevron" size={14} />
+        </button>
+      </div>
+      <div className="camera-analysis-content">
+        {module === 'overview' ? <VisionPanel bundle={bundle} /> : <VisionView bundle={bundle} />}
+        {telemetryOpen && <RightRail bundle={bundle} />}
+      </div>
+    </div>
+  )
+}
+
+function StudioBody({ bundle, runs, module, setModule }: {
   bundle: RunBundle
   runs: RunSummary[]
-  module: string
-  setModule: (value: string) => void
-  activeAnomaly: string | null
-  setActiveAnomaly: (value: string | null) => void
+  module: Exclude<StudioView, 'car'>
+  setModule: (value: StudioView) => void
 }) {
   const player = usePlayback()
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const { ordered, featured } = useMemo(() => buildReviewEvents(bundle), [bundle])
+  const selected = ordered.find((event) => event.id === selectedId)
 
-  const jumpAnomaly = (anomaly: Anomaly) => {
-    setActiveAnomaly(anomaly.id)
-    player.seekEvent(anomaly.jump_t)
-    if (['cone_collision_risk', 'brake_abnormal'].includes(anomaly.rule)) setModule('avoid')
-    else if (anomaly.rule === 'digit_decision') setModule('yolo')
-    else if (['lost_line', 'steering_sway', 'mux_flap'].includes(anomaly.rule)) setModule('state')
-    else if (['end_miss'].includes(anomaly.rule)) setModule('state')
-    else if (['tjunction_miss'].includes(anomaly.rule)) setModule('state')
+  function selectEvent(event: ReviewEvent) {
+    setSelectedId(event.id)
+    player.seekEvent(event.time)
+  }
+
+  if (module === 'home') {
+    return <HomeView bundle={bundle} events={ordered} featured={featured} selected={selected}
+                     onEvent={selectEvent} onAnalysis={setModule} />
   }
 
   const content = (() => {
-    if (module === 'home') return <HomeView bundle={bundle} onOpen={setModule} />
-    if (module === 'overview') return <VisionPanel bundle={bundle} />
-    if (module === 'vision') return <VisionView bundle={bundle} />
+    if (module === 'overview' || module === 'vision') return <CameraAnalysis key={module} bundle={bundle} module={module} />
     if (module === 'motion') return <MotionView bundle={bundle} />
     if (module === 'yolo') return <YoloView bundle={bundle} />
     if (module === 'avoid') return <AvoidView bundle={bundle} />
-    if (module === 'state') return <StateView bundle={bundle} activeAnomaly={activeAnomaly} />
+    if (module === 'state') return <StateView bundle={bundle} activeAnomaly={selected?.anomaly?.id ?? null} />
     if (module === 'trajectory') return <TrajectoryView bundle={bundle} />
     if (module === 'compare') return <CompareView bundle={bundle} runs={runs} />
     return <DataView bundle={bundle} />
   })()
+  const markers = selected && !featured.includes(selected) ? [...featured, selected] : featured
 
-  if (module === 'home') return <HomeView bundle={bundle} onOpen={setModule} />
-
-  const showRail = module === 'overview' || module === 'vision'
   return (
-    <>
-      <div className="main">
-        <Sidebar bundle={bundle} module={module} onModule={setModule}
-                 activeAnomaly={activeAnomaly} onAnomaly={jumpAnomaly} />
-        <div className="workarea">{content}</div>
-        {showRail && <RightRail bundle={bundle} />}
-      </div>
-      <TimelineDock bundle={bundle} />
-    </>
+    <main className="analysis-page">
+      <div className="analysis-workarea">{content}</div>
+      <TimelineDock bundle={bundle} markers={markers} selectedId={selectedId} onEvent={selectEvent} />
+    </main>
   )
 }
 
@@ -75,73 +88,83 @@ export default function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [importOpen, setImportOpen] = useState(false)
-  const [module, setModule] = useState('home')
-  const [activeAnomaly, setActiveAnomaly] = useState<string | null>(null)
+  const [module, setModule] = useState<StudioView>('home')
 
-  const refreshRuns = useCallback(async (preferred?: string) => {
-    const result = await api.runs()
-    setRuns(result.runs)
-    const fallback = result.runs.find((run) => run.name === 'demo_ring_baseline')
-      || result.runs.find((run) => run.source === 'synthetic')
-      || result.runs[0]
-    const nextId = preferred || currentId || fallback?.id || ''
-    if (nextId !== currentId) setCurrentId(nextId)
-    if (!nextId) { setBundle(null); setLoading(false) }
-    return { runs: result.runs, nextId }
-  }, [currentId])
+  async function refreshRuns(importedId?: string) {
+    setLoading(true)
+    setError('')
+    try {
+      const { runs: updated } = await api.runs()
+      setRuns(updated)
+      const fallback = updated.find((run) => run.source === 'recorded')
+        ?? updated.find((run) => run.name === 'demo_ring_baseline')
+        ?? updated[0]
+      const nextId = updated.find((run) => run.id === importedId)?.id ?? fallback?.id ?? ''
+      if (nextId === currentId) setLoading(false)
+      setCurrentId(nextId)
+      if (!nextId) setBundle(null)
+    } catch (err) {
+      setError(String(err))
+      setLoading(false)
+    }
+  }
 
-  useEffect(() => {
-    refreshRuns().catch((err) => { setError(String(err)); setLoading(false) })
-  }, [])
-
-  useEffect(() => {
-    setModule('home')
-    setActiveAnomaly(null)
-  }, [currentId])
+  useEffect(() => { void refreshRuns() }, [])
+  useEffect(() => { window.scrollTo(0, 0) }, [module, currentId])
 
   useEffect(() => {
     if (!currentId) return
+    let cancelled = false
     setLoading(true)
-    api.run(currentId).then((data) => { setBundle(data); setLoading(false); setError('') })
-      .catch((err) => { setError(String(err)); setLoading(false) })
+    setError('')
+    api.run(currentId).then((data) => {
+      if (cancelled) return
+      setBundle(data)
+      setLoading(false)
+    }).catch((err) => {
+      if (cancelled) return
+      setError(String(err))
+      setLoading(false)
+    })
+    return () => { cancelled = true }
   }, [currentId])
 
-  const handleImported = () => {
-    refreshRuns().then(({ runs: updated }) => { if (updated.length) setCurrentId(updated[0].id) })
-  }
-
-  const exportCsv = () => {
-    if (bundle) window.open(`/api/runs/${bundle.id}/export/frames.csv`, '_blank')
-  }
+  const ready = !loading && !error && bundle?.id === currentId
+  const carView = module === 'car'
 
   return (
-    <div className={`app ${module === 'home' && bundle ? 'app-home' : ''}`}>
-      <Header runs={runs} currentId={currentId} bundle={bundle} onSelect={setCurrentId}
-              onImport={() => setImportOpen(true)} onExport={exportCsv} onHome={() => setModule('home')} home={module === 'home'} />
-      {loading && <div className="main"><Spinner label="正在加载录包分析…" /></div>}
-      {!loading && error && <div className="main"><div className="center-screen" style={{ gridColumn: '1 / -1' }}><h1>加载失败</h1><p className="error-text">{error}</p></div></div>}
-      {!loading && !error && !bundle && (
-        <div className="main">
-          <div className="center-screen" style={{ width: '100%' }}>
-            <h1>AIC Debug Studio</h1>
-            <p>离线机器人 Debug 工作台。导入 ROS 2 录包（SQLite3 / MCAP / 分片 / zstd），或先在仓库根目录生成合成示例录包。</p>
-            <div style={{ display: 'flex', gap: 10 }}>
-              <button className="btn primary" onClick={() => setImportOpen(true)}>导入录包</button>
-              <button className="btn" onClick={() => refreshRuns()}>刷新</button>
-            </div>
-            <p style={{ fontSize: 11, color: '#676977' }}>
-              生成示例：<code className="kbd">python3 tools/rosbag_visualizer/synthetic_studio.py</code>
-            </p>
-          </div>
-        </div>
+    <div className="app">
+      <Header runs={runs} currentId={currentId} module={module} hasRun={ready}
+              onSelect={(id) => { setModule('home'); setCurrentId(id) }}
+              onImport={() => setImportOpen(true)} onNavigate={setModule} />
+      <CarBagsView active={carView} onOpenRun={(id, mode) => {
+        setModule(mode === 'telemetry' ? 'motion' : 'home')
+        void refreshRuns(id)
+      }} />
+      {!carView && loading && <Spinner label="正在加载录包…" />}
+      {!carView && !loading && error && (
+        <main className="center-screen">
+          <h1>无法加载录包</h1>
+          <p className="error-text">{error}</p>
+          <button className="btn" onClick={() => window.location.reload()}>重新加载</button>
+        </main>
       )}
-      {!loading && !error && bundle && (
-        <PlaybackProvider key={bundle.id} duration={bundle.duration} frames={bundle.frames}>
-          <StudioBody bundle={bundle} runs={runs} module={module} setModule={setModule}
-                      activeAnomaly={activeAnomaly} setActiveAnomaly={setActiveAnomaly} />
+      {!carView && !loading && !error && !bundle && (
+        <main className="center-screen">
+          <h1>还没有录包</h1>
+          <p>从小车拉取一份录包，或导入电脑上的 ROS 2 录包。</p>
+          <div className="empty-actions">
+            <button className="btn primary" onClick={() => setModule('car')}>查看车端录包</button>
+            <button className="btn" onClick={() => setImportOpen(true)}>本地导入</button>
+          </div>
+        </main>
+      )}
+      {ready && bundle && (
+        <PlaybackProvider key={bundle.id} duration={bundle.duration} frames={bundle.frames} active={!carView}>
+          {!carView && <StudioBody bundle={bundle} runs={runs} module={module} setModule={setModule} />}
         </PlaybackProvider>
       )}
-      <ImportModal open={importOpen} onClose={() => setImportOpen(false)} onImported={handleImported} />
+      <ImportModal open={importOpen} onClose={() => setImportOpen(false)} onImported={(id) => { void refreshRuns(id) }} />
     </div>
   )
 }

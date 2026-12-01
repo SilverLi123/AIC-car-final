@@ -91,6 +91,7 @@ export interface CurveSegment {
 }
 
 export interface RunBundle {
+  capture?: 'telemetry' | null
   id: string
   name: string
   source: string
@@ -241,3 +242,21 @@ export interface JobStatus {
   runs: string[]
   errors: { path: string; error: string }[]
 }
+
+export interface CarBag {
+  name: string
+  revision: string
+  map: '' | 'ring' | 'fork'
+  tag: string
+  recorded_at: string
+  duration: number | null
+  size_bytes: number
+  has_params: boolean
+  supports_telemetry: boolean
+  telemetry_run_id?: string | null
+  telemetry_downloaded?: boolean
+  downloaded: boolean
+  run_id: string | null
+}
+
+export type CarBagMode = 'full' | 'telemetry'

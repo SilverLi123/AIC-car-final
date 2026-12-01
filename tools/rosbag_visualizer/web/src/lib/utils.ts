@@ -8,9 +8,9 @@ export function fmtTime(value: number | null | undefined, digits = 2): string {
 export function fmtClock(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return '—'
   const sign = value < 0 ? '-' : ''
-  const abs = Math.abs(value)
-  const minutes = Math.floor(abs / 60)
-  const seconds = abs - minutes * 60
+  const centiseconds = Math.round(Math.abs(value) * 100)
+  const minutes = Math.floor(centiseconds / 6000)
+  const seconds = (centiseconds % 6000) / 100
   return `${sign}${String(minutes).padStart(2, '0')}:${seconds.toFixed(2).padStart(5, '0')}`
 }
 
@@ -33,26 +33,29 @@ export function binarySearchFrame(times: number[], target: number): number {
   return lo
 }
 
+export function latestPoint<T>(points: [number, T][] | undefined, t: number): [number, T] | undefined {
+  if (!points?.length || t < points[0][0]) return undefined
+  let lo = 0, hi = points.length - 1
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (points[mid][0] <= t) lo = mid
+    else hi = mid - 1
+  }
+  return points[lo]
+}
+
 export function nearestPoint(points: [number, number][], target: number): number {
   if (!points.length) return 0
   return binarySearchFrame(points.map((p) => p[0]), target)
 }
 
 export function eventTone(kind: string): string {
-  if (kind === 'yellow_trigger' || kind === 'yellow_stop_start') return '#d7ff65'
-  if (kind === 'end_detected' || kind === 'lap_reset') return '#b8e986'
-  if (kind === 'digit_turn' || kind === 'digit_skip' || kind === 'digit_rollover') return '#79dfff'
-  if (kind === 'reverse_brake' || kind === 'reverse_brake_end') return '#fbd151'
-  if (kind === 't_merge_arm' || kind === 't_merge_wall' || kind === 't_merge_done') return '#a58cff'
-  if (kind === 'state' && kind !== 'state') return '#8d99ae'
-  if (kind === 'mux') return '#8d99ae'
-  return '#8d99ae'
-}
-
-export function severityTone(severity: string): string {
-  if (severity === 'critical') return '#ff8f85'
-  if (severity === 'warning') return '#d7ff65'
-  return '#8f919c'
+  if (kind === 'yellow_trigger' || kind === 'yellow_stop_start') return '#92703f'
+  if (kind === 'end_detected' || kind === 'lap_reset') return '#58765b'
+  if (kind.startsWith('digit_')) return '#4a7888'
+  if (kind.startsWith('reverse_brake')) return '#a46548'
+  if (kind.startsWith('t_merge_')) return '#75658a'
+  return '#777e72'
 }
 
 export function sourceLabel(source: string): string {

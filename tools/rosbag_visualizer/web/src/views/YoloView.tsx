@@ -7,7 +7,7 @@ import type { DetectionFrame, RunBundle, YoloData } from '../types'
 import { binarySearchFrame, fmtMetric } from '../lib/utils'
 import { COLORS } from '../lib/chartOptions'
 
-const DIGIT_COLORS = ['#d7ff65', '#79dfff', '#b8e986', '#ff8f85', '#a58cff', '#fbd151', '#8fd3c7', '#c9c9c9']
+const DIGIT_COLORS = [COLORS.amber, COLORS.blue, COLORS.green, COLORS.red, COLORS.purple, COLORS.orange, '#407c72', COLORS.muted]
 
 export function YoloView({ bundle }: { bundle: RunBundle }) {
   const player = usePlayback()
@@ -21,7 +21,7 @@ export function YoloView({ bundle }: { bundle: RunBundle }) {
   if (!data.available) {
     return (
       <div className="view-scroll"><div className="view-pad stack">
-        <div className="section-title-row"><h2>YOLO · 数字识别与决策</h2><SourceTag source="unavailable" /></div>
+        <div className="section-title-row"><h2>数字识别与转向</h2><SourceTag source="unavailable" /></div>
         <div className="notice">{data.reason || '录包不包含 PerceptionTargets。'}</div>
         <Panel title="数据限制"><div className="panel-body"><ul className="limitation-list">{data.limitations.map((item) => <li key={item}>{item}</li>)}</ul></div></Panel>
       </div></div>
@@ -36,9 +36,9 @@ export function YoloView({ bundle }: { bundle: RunBundle }) {
     animation: false,
     backgroundColor: 'transparent',
     grid: { left: 42, right: 12, top: 18, bottom: 34 },
-    tooltip: { trigger: 'item', backgroundColor: 'rgba(12,15,19,.96)', borderColor: '#353946', textStyle: { color: '#f5f5f3', fontSize: 10 } },
-    xAxis: { type: 'value' as const, name: 's', max: bundle.duration, axisLabel: { color: '#697384', fontSize: 9 }, splitLine: { lineStyle: { color: '#191e25' } } },
-    yAxis: { type: 'value' as const, min: 0, max: 1, name: 'conf', axisLabel: { color: '#697384', fontSize: 9 }, splitLine: { lineStyle: { color: '#191e25' } } },
+    tooltip: { trigger: 'item', backgroundColor: '#fcfaf5', borderColor: COLORS.grid, textStyle: { color: COLORS.text, fontSize: 10 } },
+    xAxis: { type: 'value' as const, name: 's', max: bundle.duration, axisLabel: { color: COLORS.text, fontSize: 9 }, splitLine: { lineStyle: { color: COLORS.grid } } },
+    yAxis: { type: 'value' as const, min: 0, max: 1, name: '置信度', axisLabel: { color: COLORS.text, fontSize: 9 }, splitLine: { lineStyle: { color: COLORS.grid } } },
     dataZoom: [{ type: 'inside' as const, xAxisIndex: 0 }],
     series: [1, 2, 3, 4, 5, 6, 7, 8].map((digit) => ({
       name: String(digit), type: 'scatter' as const, symbolSize: 5,
@@ -51,9 +51,9 @@ export function YoloView({ bundle }: { bundle: RunBundle }) {
     <div className="view-scroll">
       <div className="view-pad stack">
         <div className="section-title-row">
-          <h2>YOLO · 数字识别与决策</h2>
+          <h2>数字识别与转向</h2>
           <span className="desc">检测来自 /hobot_dnn_detection；控制器决策来自 [digit turn]/[digit skip] 日志</span>
-          <span style={{ marginLeft: 'auto' }}><SourceTag source="recorded" /></span>
+          <span style={{ marginLeft: 'auto' }}><SourceTag source={bundle.source === 'synthetic' ? 'synthetic' : 'recorded'} /></span>
         </div>
         <div className="metric-row">
           <Metric label="检测消息" value={data.stats?.messages ?? '—'} />
@@ -68,7 +68,7 @@ export function YoloView({ bundle }: { bundle: RunBundle }) {
             <Panel title="数字检测时间线" subtitle="每个点为一帧中的一个数字检测框">
               <div className="panel-body"><Chart option={scatterOption as any} className="chart" /></div>
             </Panel>
-            <Panel title="控制器决策" subtitle="仅在日志存在时显示；检测记录本身不等于控制器选择" actions={<SourceTag source="recorded" />}>
+            <Panel title="控制器决策" subtitle="仅在日志存在时显示；检测记录本身不等于控制器选择" actions={<SourceTag source={bundle.source === 'synthetic' ? 'synthetic' : 'recorded'} />}>
               <div className="panel-body" style={{ padding: 0 }}>
                 {decisionRows.length === 0 ? <Empty>无 [digit turn]/[digit skip] 日志，控制器决策不可恢复。</Empty> : (
                   <table className="table">
@@ -108,7 +108,7 @@ export function YoloView({ bundle }: { bundle: RunBundle }) {
                   <tbody>
                     {fresh && current?.items.length ? current.items.map((item, i) => (
                       <tr key={i}><td className="mono">{item.label}</td><td className="mono">{item.confidence.toFixed(2)}</td><td className="mono">{item.cx.toFixed(3)}</td><td className="mono">{item.cy.toFixed(3)}</td><td className="mono">{item.w}×{item.h}</td></tr>
-                    )) : <tr><td colSpan={5} style={{ textAlign: 'center', color: '#676977' }}>无</td></tr>}
+                    )) : <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--dim)' }}>无</td></tr>}
                   </tbody>
                 </table>
               </div>

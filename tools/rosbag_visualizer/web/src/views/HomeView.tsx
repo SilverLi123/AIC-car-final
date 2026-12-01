@@ -1,138 +1,179 @@
-import { useMemo } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
+import { Icon } from '../components/Icon'
+import { TimelineDock } from '../components/TimelineDock'
+import { usePlayback } from '../lib/playback'
+import { ANALYSIS, type ReviewEvent, type Analysis } from '../lib/reviewEvents'
+import { fmtClock, fmtMetric, latestPoint } from '../lib/utils'
 import type { RunBundle } from '../types'
-import { fmtMetric } from '../lib/utils'
 
-function sparkPath(points: [number, number][], width = 300, height = 72): string {
-  if (!points.length) return ''
-  const values = points.map((p) => p[1])
-  const min = Math.min(...values), max = Math.max(...values)
-  const span = Math.max(0.001, max - min)
-  const step = width / Math.max(1, points.length - 1)
-  return points.map((p, i) => `${i ? 'L' : 'M'}${(i * step).toFixed(1)},${(height - (p[1] - min) / span * (height - 10) - 5).toFixed(1)}`).join(' ')
-}
+function ReplayImage({ bundle }: { bundle: RunBundle }) {
+  const player = usePlayback()
+  const [mode, setMode] = useState<'raw' | 'overlay'>('raw')
+  const [failedSrc, setFailedSrc] = useState('')
+  const dialog = useRef<HTMLDialogElement>(null)
+  const frameCount = bundle.frames.length
+  const src = frameCount ? api.frameUrl(bundle.id, player.frameIndex, mode) : ''
+  const alt = mode === 'raw' ? '车载相机画面' : '带离线巡线标记的车载画面'
+  const empty = bundle.capture === 'telemetry' ? '遥测副本未包含画面。可在车端录包页拉取完整包。' : '这份录包没有相机画面。'
 
-function pathMap(points: [number, number, number, number, number, number, number][], width = 320, height = 140): string {
-  if (!points.length) return ''
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
-  for (const point of points) {
-    minX = Math.min(minX, point[1]); maxX = Math.max(maxX, point[1])
-    minY = Math.min(minY, point[2]); maxY = Math.max(maxY, point[2])
-  }
-  const spanX = Math.max(0.1, maxX - minX), spanY = Math.max(0.1, maxY - minY)
-  const scale = Math.min((width - 28) / spanX, (height - 24) / spanY)
-  const ox = (width - spanX * scale) / 2, oy = (height - spanY * scale) / 2
-  return points.map((point, i) => `${i ? 'L' : 'M'}${(ox + (point[1] - minX) * scale).toFixed(1)},${(height - oy - (point[2] - minY) * scale).toFixed(1)}`).join(' ')
-}
-
-export function HomeView({ bundle, onOpen }: { bundle: RunBundle; onOpen: (module: string) => void }) {
-  const frameIndex = Math.min(bundle.frames.length - 1, Math.floor(bundle.frames.length * 0.42))
-  const motions = bundle.series.odom_v?.points || []
-  const speedPath = useMemo(() => sparkPath(motions), [motions])
-  const trajPath = useMemo(() => pathMap(bundle.trajectory.points), [bundle.trajectory.points])
-  const yellow = bundle.events.filter((event) => event.kind === 'yellow_trigger').length
-  const digits = bundle.events.filter((event) => event.kind === 'digit_turn').length
-  const startTimes = bundle.events.filter((event) => event.kind === 'start').map((event) => event.t)
-  const firstStart = startTimes.length ? Math.min(...startTimes) : 0
-  const lost = bundle.events.filter((event) => event.kind === 'state' && event.value === 'lost' && event.t >= firstStart - 0.05).length
-  const end = bundle.events.filter((event) => event.kind === 'end_detected').length
-  const crit = bundle.anomalies.filter((a) => a.severity === 'critical').length
-  const yoloReady = bundle.availability.yolo?.state !== 'unavailable'
+  useEffect(() => {
+    if (!frameCount) return
+    const neighbors = [player.frameIndex + 1, player.frameIndex + 2, player.frameIndex - 1]
+    const prefetch = neighbors.filter((i) => i >= 0 && i < frameCount).map((i) => {
+      const image = new Image()
+      image.src = api.frameUrl(bundle.id, i, mode)
+      return image
+    })
+    return () => { prefetch.length = 0 }
+  }, [bundle.id, frameCount, mode, player.frameIndex])
 
   return (
-    <div className="home-scroll">
-      <div className="home-pad">
-        <section className="home-hero">
-          <div className="hero-copy">
-            <div className="hero-kicker"><span className="hero-spark">✦</span> AIC / OFFLINE DEBUG STUDIO</div>
-            <h1>把每一次实车测试，<br /><em>变成下一次更快。</em></h1>
-            <p>录包、视觉、决策、轨迹，收进一组可点击的卡片。先看结果，再打开过程。</p>
-            <div className="hero-actions">
-              <button className="hero-cta" onClick={() => onOpen('overview')}>进入同步回放 <span>↗</span></button>
-              <span className="hero-note">{bundle.map?.toUpperCase() || 'UNKNOWN'} · {bundle.name}</span>
+    <section className="review-image" aria-labelledby="camera-title">
+      <div className="review-image-toolbar">
+        <h2 id="camera-title"><Icon name="camera" size={17} />车载画面</h2>
+        {!!frameCount && (
+          <div className="review-image-actions">
+            <div className="view-toggle" role="group" aria-label="画面类型">
+              <button type="button" aria-pressed={mode === 'raw'} onClick={() => setMode('raw')}>原始画面</button>
+              <button type="button" aria-pressed={mode === 'overlay'} onClick={() => setMode('overlay')}>巡线叠加</button>
             </div>
+            <button type="button" className="icon-button" aria-label="放大画面" title="放大画面"
+                    disabled={failedSrc === src} onClick={() => dialog.current?.showModal()}>
+              <Icon name="expand" size={17} />
+            </button>
           </div>
-          <button className="hero-poster" onClick={() => onOpen('vision')} title="打开视觉回放">
-            <div className="poster-frame">
-              {bundle.frames.length ? <img src={api.frameUrl(bundle.id, frameIndex, 'raw')} alt="run frame" /> : <div className="poster-placeholder">NO FRAME</div>}
-            </div>
-            <div className="poster-stamp">RECORDED / {bundle.source === 'synthetic' ? 'SYNTHETIC' : 'REAL'}</div>
-            <div className="poster-index">VOL. 01</div>
-            <div className="poster-title">{bundle.summary.completed ? 'FINISH' : 'ANALYZE'}<br />THE RUN.</div>
-          </button>
-        </section>
-
-        <section className="home-metrics">
-          <div className="home-metric"><span>时长</span><strong>{fmtMetric(bundle.summary.duration, 1)}<small>s</small></strong></div>
-          <div className="home-metric"><span>里程</span><strong>{fmtMetric(bundle.summary.distance_m, 2)}<small>m</small></strong></div>
-          <div className="home-metric"><span>平均速度</span><strong>{fmtMetric(bundle.summary.mean_speed, 2)}<small>m/s</small></strong></div>
-          <div className="home-metric"><span>完赛</span><strong className={bundle.summary.completed ? 'metric-good' : ''}>{bundle.summary.completed ? 'YES' : 'N/A'}</strong></div>
-          <div className="home-metric"><span>异常</span><strong className={crit ? 'metric-bad' : bundle.anomalies.length ? 'metric-warn' : 'metric-good'}>{bundle.anomalies.length}</strong></div>
-        </section>
-
-        <section className="home-card-grid">
-          <button className="home-card card-violet card-large" onClick={() => onOpen('vision')}>
-            <div className="card-top"><span className="card-index">01 / VISION</span><span className="card-arrow">↗</span></div>
-            <div className="card-poster-img">
-              {bundle.frames.length ? <img src={api.frameUrl(bundle.id, frameIndex, 'overlay')} alt="vision overlay" /> : null}
-            </div>
-            <div className="card-bottom">
-              <div><div className="card-title">视觉回放</div><div className="card-sub">原图 · 叠加 · 12 格全流程</div></div>
-              <div className="card-stat">{bundle.frames.length}<small>frames</small></div>
-            </div>
-          </button>
-
-          <button className="home-card card-paper" onClick={() => onOpen('motion')}>
-            <div className="card-top"><span className="card-index">02 / MOTION</span><span className="card-arrow">↗</span></div>
-            <div className="card-title paper-ink">运动控制</div>
-            <div className="card-sub paper-sub">指令与实际 · 速度 / 角速度 / 曲率</div>
-            <svg className="card-spark" viewBox="0 0 300 72" preserveAspectRatio="none"><path d={speedPath} fill="none" stroke="#15171d" strokeWidth="2" /></svg>
-            <div className="card-kpis paper-ink"><span>{fmtMetric(bundle.summary.mean_speed, 2)} m/s</span><span>peak {fmtMetric(bundle.summary.peak_speed, 2)}</span></div>
-          </button>
-
-          <button className="home-card card-lime" onClick={() => onOpen('yolo')}>
-            <div className="card-top"><span className="card-index">03 / YOLO</span><span className="card-arrow">↗</span></div>
-            <div className="card-title paper-ink">数字决策</div>
-            <div className="card-big">{yoloReady ? digits : '—'}<small>{yoloReady ? '次转向' : '未录制'}</small></div>
-            <div className="card-kpis paper-ink"><span>{yoloReady ? '检测记录' : '当前录包不可用'}</span><span>{yoloReady ? '投票 / 拒绝 / 共识' : '支持 PerceptionTargets 后可查看'}</span></div>
-          </button>
-
-          <button className="home-card" onClick={() => onOpen('avoid')}>
-            <div className="card-top"><span className="card-index">04 / AVOIDANCE</span><span className="card-arrow">↗</span></div>
-            <div className="card-title">红障避让</div>
-            <div className="card-sub">红锥 · 接触点 · 可通行走廊</div>
-            <div className="card-big lime-text">{bundle.anomalies.filter((a) => a.rule === 'cone_collision_risk').length}<small>风险推断</small></div>
-          </button>
-
-          <button className="home-card" onClick={() => onOpen('state')}>
-            <div className="card-top"><span className="card-index">05 / STATE</span><span className="card-arrow">↗</span></div>
-            <div className="card-title">状态机</div>
-            <div className="card-sub">黄线 · END · T 区 · MUX</div>
-            <div className="card-kpis"><span>{yellow} 黄线</span><span>{end} END</span><span>{lost} 丢线</span></div>
-          </button>
-
-          <button className="home-card card-page" onClick={() => onOpen('trajectory')}>
-            <div className="card-top"><span className="card-index">06 / TRAJECTORY</span><span className="card-arrow">↗</span></div>
-            <div className="card-title paper-ink">轨迹 / 弯道</div>
-            <svg className="card-map" viewBox="0 0 320 140" preserveAspectRatio="xMidYMid meet"><path d={trajPath} fill="none" stroke="#15171d" strokeWidth="2" /></svg>
-            <div className="card-sub paper-sub">{bundle.trajectory.curve_segments.length} 个弯道区间 · {fmtMetric(bundle.summary.distance_m, 2)} m</div>
-          </button>
-
-          <button className="home-card card-violet-soft" onClick={() => onOpen('compare')}>
-            <div className="card-top"><span className="card-index">07 / COMPARE</span><span className="card-arrow">↗</span></div>
-            <div className="card-title">Baseline / Experiment</div>
-            <div className="card-sub">完赛 · 参数 Diff · 双画面同步</div>
-            <div className="card-big lime-text">{bundle.anomalies.length}<small>异常</small></div>
-          </button>
-
-          <button className="home-card" onClick={() => onOpen('data')}>
-            <div className="card-top"><span className="card-index">08 / DATA</span><span className="card-arrow">↗</span></div>
-            <div className="card-title">数据与参数</div>
-            <div className="card-sub">{bundle.topic_count} topics · {bundle.message_count} messages</div>
-            <div className="card-kpis"><span>{(bundle.params_file.split('/').pop() || '—').replace('.yaml', '')}</span><span>{bundle.storage}</span></div>
-          </button>
-        </section>
+        )}
       </div>
-    </div>
+      <figure className="camera-figure">
+        <div className="camera-stage">
+          {src && src !== failedSrc
+            ? <img src={src} alt={alt} onError={() => setFailedSrc(src)} />
+            : <div className="camera-empty"><Icon name="camera" size={25} />{src ? '该帧读取失败，可切换时刻重试。' : empty}</div>}
+        </div>
+        {!!frameCount && (
+          <figcaption><span>{mode === 'raw' ? '相机原图' : '离线重建'}</span>
+            <span className="frame-number">第 {player.frameIndex + 1} / {frameCount} 帧</span>
+          </figcaption>
+        )}
+      </figure>
+      <dialog className="camera-dialog" ref={dialog} aria-label="放大的车载画面">
+        <div className="camera-dialog-bar">
+          <span>{alt} · {fmtClock(player.t)}</span>
+          <form method="dialog"><button type="submit" className="btn">关闭</button></form>
+        </div>
+        {src && <img src={src} alt={alt} />}
+      </dialog>
+    </section>
+  )
+}
+
+function VehicleStatus({ bundle }: { bundle: RunBundle }) {
+  const { t } = usePlayback()
+  const speed = latestPoint(bundle.series.odom_v?.points, t)
+  const state = String(latestPoint(bundle.series.state?.points, t)?.[1] ?? '')
+  const firstStart = bundle.events.find((event) => event.kind === 'start')
+  const status = firstStart && t < firstStart.t ? { label: '等待启动', tone: 'neutral' }
+    : state === 'tracking' ? { label: '正常巡线', tone: 'good' }
+    : state === 'lost' ? { label: '丢线', tone: 'critical' }
+    : state === 'yellow_line_detected' ? { label: '黄线停车', tone: 'warning' }
+    : { label: '暂无状态记录', tone: 'neutral' }
+
+  return (
+    <section className="vehicle-status" aria-labelledby="vehicle-title">
+      <h2 id="vehicle-title">当前车况</h2>
+      <div className="vehicle-state" data-tone={status.tone}>
+        <span className="review-dot" />{status.label}
+      </div>
+      <dl className="review-metrics">
+        <div><dt>当前速度</dt><dd>{fmtMetric(speed?.[1], 2)}{speed && <small>m/s</small>}</dd></div>
+        <div><dt>全程里程</dt><dd>{fmtMetric(bundle.summary.distance_m, 2)}{bundle.summary.distance_m != null && <small>m</small>}</dd></div>
+      </dl>
+    </section>
+  )
+}
+
+export function HomeView({ bundle, events, featured, selected, onEvent, onAnalysis }: {
+  bundle: RunBundle
+  events: ReviewEvent[]
+  featured: ReviewEvent[]
+  selected: ReviewEvent | undefined
+  onEvent: (event: ReviewEvent) => void
+  onAnalysis: (module: Analysis) => void
+}) {
+  const [showAll, setShowAll] = useState(false)
+  const markers = selected && !featured.includes(selected) ? [...featured, selected] : featured
+  const visible = showAll ? events : markers
+  const anomalies = bundle.anomalies.length
+  const mapName = bundle.map === 'ring' ? '环岛赛道' : bundle.map === 'fork' ? '岔路赛道' : bundle.map
+
+  return (
+    <main className="review-page">
+      <div className="review-wrap">
+        <header className="review-intro">
+          <h1>录包回放</h1>
+          <div className="review-context">
+            <span>{bundle.source === 'synthetic' ? '合成示例' : '实车记录'}</span>
+            {mapName && <span>{mapName}</span>}
+            <span>{bundle.summary.completed ? '终点已确认' : '终点未确认'}</span>
+          </div>
+        </header>
+        <div className="review-grid">
+          <ReplayImage bundle={bundle} />
+          <aside className="review-notes" aria-label="车辆状态与事件">
+            <VehicleStatus bundle={bundle} />
+            <section className="key-events" aria-labelledby="events-title">
+              <div className="events-heading">
+                <h2 id="events-title">关键事件</h2>
+                <span className={anomalies ? 'event-count has-anomalies' : 'event-count'}>
+                  {anomalies ? `${anomalies} 条异常` : '未检出异常'}
+                </span>
+              </div>
+              {visible.length ? (
+                <ul className="review-event-list" data-expanded={showAll}>
+                  {visible.map((event) => (
+                    <li key={event.id}>
+                      <button type="button" className="review-event" data-tone={event.tone}
+                              aria-pressed={selected?.id === event.id} onClick={() => onEvent(event)}>
+                        <span className="review-dot" />
+                        <span className="review-event-title">{event.title}</span>
+                        <span className="review-event-time">{fmtClock(event.time)}</span>
+                        <Icon name="arrow" size={15} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="no-events">这份录包暂无可定位的关键事件。</p>}
+              {events.length > featured.length && (
+                <button type="button" className="text-button show-events" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+                  {showAll ? '收起事件' : `展开全部 ${events.length} 条关键事件`}<Icon name="chevron" size={14} />
+                </button>
+              )}
+              {selected && (
+                <section className="review-evidence" aria-label="所选事件的依据">
+                  <div className="evidence-meta">
+                    <span>{selected.source}</span><time>{fmtClock(selected.time)}</time>
+                  </div>
+                  <h3>{selected.title}</h3>
+                  {selected.description && <p>{selected.description}</p>}
+                  {selected.anomaly && (
+                    <details className="evidence-details">
+                      <summary>详细依据</summary>
+                      <p>{selected.anomaly.description}</p>
+                      <p>{selected.anomaly.recommendation}</p>
+                    </details>
+                  )}
+                  <button type="button" className="text-button" title={ANALYSIS[selected.module]}
+                          onClick={() => { onEvent(selected); onAnalysis(selected.module) }}>
+                    {selected.anomaly ? '查看原因' : '查看相关分析'}<Icon name="arrow" size={16} />
+                  </button>
+                </section>
+              )}
+            </section>
+          </aside>
+          <TimelineDock bundle={bundle} markers={markers} selectedId={selected?.id ?? null} onEvent={onEvent} />
+        </div>
+      </div>
+    </main>
   )
 }

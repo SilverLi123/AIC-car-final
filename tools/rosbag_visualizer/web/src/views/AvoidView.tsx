@@ -15,7 +15,7 @@ export function AvoidView({ bundle }: { bundle: RunBundle }) {
   useEffect(() => { api.avoid(bundle.id).then(setData).catch((err) => setError(String(err))) }, [bundle.id])
   if (error) return <div className="view-pad"><div className="error-text">{error}</div></div>
   if (!data) return <Spinner label="加载红障重建数据…" />
-  if (!data.available) return <div className="view-scroll"><div className="view-pad stack"><div className="section-title-row"><h2>Avoidance · 红障避让</h2></div><div className="notice">{data.reason}</div></div></div>
+  if (!data.available) return <div className="view-scroll"><div className="view-pad stack"><div className="section-title-row"><h2>红障避让</h2></div><div className="notice">{data.reason}</div></div></div>
 
   const riskPoints = data.frames.map((row) => [row.t, row.risk ?? 0] as [number, number])
   const bottomPoints = data.frames.map((row) => [row.t, row.bottom_ratio ?? 0] as [number, number])
@@ -38,7 +38,7 @@ export function AvoidView({ bundle }: { bundle: RunBundle }) {
     <div className="view-scroll">
       <div className="view-pad stack">
         <div className="section-title-row">
-          <h2>Avoidance · 红障避让</h2>
+          <h2>红障避让</h2>
           <span className="desc">红锥 Mask / 接触点 / 可通行走廊 / 方向锁存 / 排斥力估计</span>
           <span style={{ marginLeft: 'auto' }}><SourceTag source="reconstructed" /></span>
         </div>
@@ -113,7 +113,7 @@ function EpisodeDetail({ episode, data, bundle }: { episode: AvoidEpisode; data:
             <div key={index} style={{ border: '1px solid var(--line)', borderRadius: 4, overflow: 'hidden', background: '#07080a', cursor: 'pointer' }}
                  onClick={() => player.seekEvent(frame.t)}>
               <img src={api.frameUrl(bundle.id, frame.i, 'overlay')} style={{ width: '100%', display: 'block' }} />
-              <div className="mono" style={{ fontSize: 9, color: '#676977', padding: '3px 5px' }}>t={frame.t.toFixed(2)}s · bottom {fmtMetric(frame.bottom_ratio, 2)} · risk {fmtMetric(frame.risk, 2)}</div>
+              <div className="mono" style={{ fontSize: 9, color: 'var(--dim)', padding: '3px 5px' }}>t={frame.t.toFixed(2)}s · bottom {fmtMetric(frame.bottom_ratio, 2)} · risk {fmtMetric(frame.risk, 2)}</div>
             </div>
           ))}
         </div>

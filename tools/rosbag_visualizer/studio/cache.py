@@ -938,9 +938,11 @@ class CacheBuilder:
             str(self.source.run_meta.get("hostname", "")).lower() == "synthetic"
             or "SYNTHETIC" in str(self.source.run_meta.get("note", "")).upper()
         )
+        capture = self.source.run_meta.get("studio_capture")
         bundle = {
             "id": run_id,
-            "name": self.source.name,
+            "name": f"{self.source.name}（遥测）" if capture == "telemetry" else self.source.name,
+            "capture": capture,
             "source": "synthetic" if synthetic else "recorded",
             "bag_path": str(self.source.root),
             "storage": self.source.storage,

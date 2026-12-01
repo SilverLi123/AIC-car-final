@@ -17,6 +17,7 @@ const LANES: { key: string; label: string; kinds: string[] }[] = [
 export function StateView({ bundle, activeAnomaly }: { bundle: RunBundle; activeAnomaly: string | null }) {
   const player = usePlayback()
   const events = bundle.events
+  const timelineDuration = bundle.duration || 1
   const yellowTriggers = events.filter((event) => event.kind === 'yellow_trigger')
   const endEvents = events.filter((event) => event.kind === 'end_detected')
   const startTimes = events.filter((event) => event.kind === 'start').map((event) => event.t)
@@ -41,9 +42,9 @@ export function StateView({ bundle, activeAnomaly }: { bundle: RunBundle; active
     <div className="view-scroll">
       <div className="view-pad stack">
         <div className="section-title-row">
-          <h2>State · 状态机与决策</h2>
+          <h2>行驶状态</h2>
           <span className="desc">统一事件时间轴：巡线 / 数字 / 红障 / 黄线 / END / T 区 / MUX</span>
-          <span style={{ marginLeft: 'auto' }}><SourceTag source="recorded" /></span>
+          <span style={{ marginLeft: 'auto' }}><SourceTag source={bundle.source === 'synthetic' ? 'synthetic' : 'recorded'} /></span>
         </div>
         <div className="metric-row">
           <Metric label="黄线触发" value={yellowTriggers.length} />
@@ -60,11 +61,11 @@ export function StateView({ bundle, activeAnomaly }: { bundle: RunBundle; active
               const laneEvents = events.filter((event) => lane.kinds.includes(event.kind))
               return (
                 <div key={lane.key} style={{ display: 'flex', alignItems: 'center', gap: 8, height: 26 }}>
-                  <span style={{ width: 78, fontSize: 10, color: '#9b9ca8', textAlign: 'right' }}>{lane.label}</span>
-                  <div style={{ position: 'relative', flex: 1, height: 18, background: '#0b0e12', border: '1px solid #1c2129', borderRadius: 2 }}>
+                  <span style={{ width: 78, fontSize: 10, color: 'var(--muted)', textAlign: 'right' }}>{lane.label}</span>
+                  <div style={{ position: 'relative', flex: 1, height: 18, background: 'var(--panel-2)', border: '1px solid var(--line)', borderRadius: 2 }}>
                     {laneEvents.map((event, index) => {
-                      const left = Math.max(0, Math.min(99.4, (event.t / bundle.duration) * 100))
-                      const width = Math.max(0.3, Math.min(8, ((event.t_end - event.t) / bundle.duration) * 100))
+                      const left = Math.max(0, Math.min(99.4, (event.t / timelineDuration) * 100))
+                      const width = Math.max(0.3, Math.min(8, ((event.t_end - event.t) / timelineDuration) * 100))
                       return (
                         <div key={index} title={`${event.label} · ${event.t.toFixed(2)}s\n${event.detail}`}
                              onClick={() => player.seekEvent(event.t)}
@@ -75,28 +76,28 @@ export function StateView({ bundle, activeAnomaly }: { bundle: RunBundle; active
                              }} />
                       )
                     })}
-                    <div style={{ position: 'absolute', left: `${(player.t / bundle.duration) * 100}%`, top: -2, bottom: -2, width: 1, background: '#d7ff65' }} />
+                    <div style={{ position: 'absolute', left: `${(player.t / timelineDuration) * 100}%`, top: -2, bottom: -2, width: 1, background: 'var(--accent)' }} />
                   </div>
                 </div>
               )
             })}
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, height: 26 }}>
-              <span style={{ width: 78, fontSize: 10, color: '#9b9ca8', textAlign: 'right' }}>异常推断</span>
-              <div style={{ position: 'relative', flex: 1, height: 18, background: '#0b0e12', border: '1px solid #1c2129', borderRadius: 2 }}>
+              <span style={{ width: 78, fontSize: 10, color: 'var(--muted)', textAlign: 'right' }}>异常推断</span>
+              <div style={{ position: 'relative', flex: 1, height: 18, background: 'var(--panel-2)', border: '1px solid var(--line)', borderRadius: 2 }}>
                 {bundle.anomalies.map((anomaly) => (
                   <div key={anomaly.id} title={`${anomaly.title}\n${anomaly.description}`}
                        onClick={() => player.seekEvent(anomaly.jump_t)}
                        style={{
-                         position: 'absolute', left: `${Math.min(99.4, (anomaly.t_start / bundle.duration) * 100)}%`,
-                         width: `${Math.max(0.4, Math.min(10, (anomaly.duration / bundle.duration) * 100))}%`,
-                         top: 2, bottom: 2, background: anomaly.severity === 'critical' ? '#ff8f85' : '#d7ff65',
+                         position: 'absolute', left: `${Math.min(99.4, (anomaly.t_start / timelineDuration) * 100)}%`,
+                         width: `${Math.max(0.4, Math.min(10, (anomaly.duration / timelineDuration) * 100))}%`,
+                         top: 2, bottom: 2, background: anomaly.severity === 'critical' ? 'var(--red)' : 'var(--accent)',
                          opacity: activeAnomaly === anomaly.id ? 1 : 0.62, borderRadius: 2, cursor: 'pointer',
                        }} />
                 ))}
-                <div style={{ position: 'absolute', left: `${(player.t / bundle.duration) * 100}%`, top: -2, bottom: -2, width: 1, background: '#d7ff65' }} />
+                <div style={{ position: 'absolute', left: `${(player.t / timelineDuration) * 100}%`, top: -2, bottom: -2, width: 1, background: 'var(--accent)' }} />
               </div>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginLeft: 86, marginTop: 4, fontFamily: 'ui-monospace, monospace', fontSize: 9, color: '#676977' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginLeft: 86, marginTop: 4, fontFamily: 'ui-monospace, monospace', fontSize: 9, color: 'var(--dim)' }}>
               <span>0.0s</span><span>{(bundle.duration / 2).toFixed(1)}s</span><span>{bundle.duration.toFixed(1)}s</span>
             </div>
           </div>

@@ -1,10 +1,17 @@
-import type { AvoidData, JobStatus, LogRow, RunBundle, RunSummary, YoloData } from './types'
+import type { AvoidData, CarBag, CarBagMode, JobStatus, LogRow, RunBundle, RunSummary, YoloData } from './types'
 
-async function getJSON<T>(url: string): Promise<T> {
-  const response = await fetch(url)
+async function getJSON<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, init)
   if (!response.ok) {
-    const text = await response.text()
-    throw new Error(`${response.status}: ${text}`)
+    const body = await response.text()
+    let message = body
+    try {
+      const detail = JSON.parse(body).detail
+      if (typeof detail === 'string') message = detail
+    } catch {
+      // Some endpoints or proxies return a plain-text error.
+    }
+    throw new Error(message || `请求失败（${response.status}）`)
   }
   return response.json()
 }
@@ -18,6 +25,13 @@ export const api = {
   avoid: (id: string) => getJSON<AvoidData>(`/api/runs/${id}/avoid`),
   logs: (id: string) => getJSON<{ logs: LogRow[] }>(`/api/runs/${id}/logs`),
   discover: (root: string) => getJSON<{ root: string; bags: any[] }>(`/api/discover?root=${encodeURIComponent(root)}`),
+  carBags: () => getJSON<{ host: string; bags: CarBag[] }>('/api/car/bags', { cache: 'no-store' }),
+  importCarBag: ({ name, revision }: CarBag, mode: CarBagMode) =>
+    getJSON<{ job_id: string } | { run_id: string }>('/api/car/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, revision, mode }),
+    }),
   importRuns: async (paths: string[]) => {
     const response = await fetch('/api/runs/import', {
       method: 'POST',

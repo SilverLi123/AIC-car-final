@@ -40,7 +40,7 @@ export function SourceTag({ source, note }: { source: string; note?: string }) {
 }
 
 export function AvailabilityGrid({ availability }: { availability: Record<string, Availability> }) {
-  const tone = (state: string) => state === 'recorded' ? '#b8e986' : state === 'reconstructed' ? '#79dfff' : state === 'inferred' ? '#d7ff65' : state === 'default' ? '#a58cff' : '#3a424f'
+  const tone = (state: string) => state === 'recorded' ? 'var(--green)' : state === 'reconstructed' ? 'var(--blue)' : state === 'inferred' ? 'var(--accent)' : state === 'default' ? '#a58cff' : '#3a424f'
   return (
     <div className="availability">
       {Object.entries(availability).map(([name, item]) => (
@@ -63,5 +63,5 @@ export function InfoNote({ children }: { children: ReactNode }) {
 }
 
 export function Spinner({ label = '加载中…' }: { label?: string }) {
-  return <div className="center-screen"><div className="spin" style={{ width: 22, height: 22, border: '2px solid #353946', borderTopColor: '#d7ff65', borderRadius: '50%', animation: 'spin .8s linear infinite' }} /><span>{label}</span><style>{'@keyframes spin{to{transform:rotate(360deg)}}'}</style></div>
+  return <div className="center-screen"><div className="spin" style={{ width: 22, height: 22, border: '2px solid #353946', borderTopColor: 'var(--accent)', borderRadius: '50%', animation: 'spin .8s linear infinite' }} /><span>{label}</span><style>{'@keyframes spin{to{transform:rotate(360deg)}}'}</style></div>
 }

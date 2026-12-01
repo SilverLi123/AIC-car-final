@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { FrameRef } from '../types'
 import { binarySearchFrame } from './utils'
 
@@ -23,11 +23,13 @@ interface PlaybackValue {
 
 const PlaybackContext = createContext<PlaybackValue | null>(null)
 
-export function PlaybackProvider({ duration, frames, children }: {
+export function PlaybackProvider({ duration, frames, active = true, children }: {
   duration: number
   frames: FrameRef[]
+  active?: boolean
   children: React.ReactNode
 }) {
+  const frameTimes = useMemo(() => frames.map((frame) => frame.t), [frames])
   const [t, setT] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(1)
@@ -43,6 +45,10 @@ export function PlaybackProvider({ duration, frames, children }: {
     state.current.t = next
     setT(next)
   }, [clamp])
+
+  useEffect(() => {
+    if (!active) setPlaying(false)
+  }, [active])
 
   useEffect(() => {
     if (!playing) return
@@ -62,7 +68,7 @@ export function PlaybackProvider({ duration, frames, children }: {
         setPlaying(false)
       }
       state.current.t = next
-      if (now - lastRender > 28) {
+      if (now - lastRender > 28 || !state.current.playing) {
         lastRender = now
         setT(next)
       }
@@ -83,21 +89,22 @@ export function PlaybackProvider({ duration, frames, children }: {
     setPlaying(false)
   }, [setTime])
 
-  const frameIndex = binarySearchFrame(frames.map((frame) => frame.t), t)
+  const frameIndex = binarySearchFrame(frameTimes, t)
   const frame = frames.length ? frames[frameIndex] : null
 
   const stepFrame = useCallback((direction: number) => {
-    if (!frames.length) return
-    const current = binarySearchFrame(frames.map((frame) => frame.t), state.current.t)
-    const next = Math.max(0, Math.min(frames.length - 1, current + direction))
-    setTime(frames[next].t)
-  }, [frames, setTime])
+    if (!frameTimes.length) return
+    const current = binarySearchFrame(frameTimes, state.current.t)
+    const next = Math.max(0, Math.min(frameTimes.length - 1, current + direction))
+    seekEvent(frameTimes[next])
+  }, [frameTimes, seekEvent])
 
   useEffect(() => {
+    if (!active) return
     const handler = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-      if (event.code === 'Space') {
+      if (event.defaultPrevented || target?.closest('input, textarea, select, [contenteditable], dialog')) return
+      if (event.code === 'Space' && !target?.closest('button, a, summary')) {
         event.preventDefault()
         toggle()
       } else if (event.key === 'ArrowLeft') {
@@ -116,7 +123,7 @@ export function PlaybackProvider({ duration, frames, children }: {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [toggle, setTime, stepFrame, duration])
+  }, [active, toggle, setTime, stepFrame, duration])
 
   return (
     <PlaybackContext.Provider value={{

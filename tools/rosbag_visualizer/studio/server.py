@@ -13,9 +13,10 @@ import sys
 import threading
 import time
 import traceback
+from typing import Literal
 import uuid
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +33,7 @@ from params import load_params  # noqa: E402
 from . import anomaly, compare  # noqa: E402
 from .bag_reader import discover_bags, resolve_bag  # noqa: E402
 from .cache import build_cache  # noqa: E402
+from .car_bags import CarBagError, CarBags  # noqa: E402
 from .vision_render import VIEW_MODES, render_view  # noqa: E402
 
 CACHE_ROOT = Path(os.environ.get("AIC_STUDIO_CACHE", ROOT / ".cache")).resolve()
@@ -58,7 +60,9 @@ class StudioStore:
 
     def list(self):
         rows = []
-        for bundle in self.bundles.values():
+        with self.lock:
+            bundles = list(self.bundles.values())
+        for bundle in bundles:
             rows.append({
                 "id": bundle["id"], "name": bundle["name"], "source": bundle["source"],
                 "map": bundle.get("map", ""), "tag": bundle.get("tag", ""),
@@ -111,21 +115,25 @@ class JobManager:
         self.jobs: dict[str, dict] = {}
         self.lock = threading.Lock()
 
-    def submit(self, paths: list[Path], store: StudioStore) -> str:
+    def submit(self, paths: list[Path], store: StudioStore, *, prepare=None, key=None) -> str:
         job_id = uuid.uuid4().hex[:12]
         with self.lock:
+            if key is not None:
+                for job in self.jobs.values():
+                    if job.get("key") == key and job["status"] in ("queued", "running"):
+                        return job["id"]
             self.jobs[job_id] = {
                 "id": job_id, "status": "queued", "message": "等待导入", "progress": 0.0,
-                "runs": [], "errors": [], "created_at": time.time(),
+                "runs": [], "errors": [], "created_at": time.time(), "key": key,
             }
-        self.executor.submit(self._run, job_id, paths, store)
+        self.executor.submit(self._run, job_id, paths, store, prepare)
         return job_id
 
     def _update(self, job_id, **values):
         with self.lock:
             self.jobs[job_id].update(values)
 
-    def _run(self, job_id, paths, store):
+    def _run(self, job_id, paths, store, prepare):
         self._update(job_id, status="running", message="开始导入")
         runs, errors = [], []
         for index, path in enumerate(paths):
@@ -133,7 +141,12 @@ class JobManager:
                 overall = (base + fraction) / max(1, len(paths))
                 self._update(job_id, message=f"{path.name}: {message}", progress=round(overall, 3))
             try:
-                result = build_cache(path, store.cache_root, progress)
+                if prepare is None:
+                    result = build_cache(path, store.cache_root, progress)
+                else:
+                    source = prepare(lambda msg, part: progress(msg, part * 0.55))
+                    result = build_cache(source, store.cache_root,
+                                         lambda msg, part: progress(msg, 0.55 + part * 0.45))
                 store.add(result)
                 runs.append(result.run_id)
             except Exception as error:  # noqa: BLE001 - report to UI, keep importing others
@@ -148,7 +161,7 @@ class JobManager:
     def get(self, job_id):
         with self.lock:
             job = self.jobs.get(job_id)
-            return dict(job) if job else None
+            return {name: value for name, value in job.items() if name != "key"} if job else None
 
 
 store = StudioStore(CACHE_ROOT)
@@ -183,7 +196,22 @@ class RulesRequest(BaseModel):
     rules: dict
 
 
-def create_app() -> FastAPI:
+class CarImportRequest(BaseModel):
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,239}$")
+    revision: str = Field(pattern=r"^[a-f0-9]{32}$")
+    mode: Literal["full", "telemetry"] = "full"
+
+
+def require_studio_origin(request: Request):
+    origin = request.headers.get("origin")
+    if (origin and origin != str(request.base_url).rstrip("/")) or request.headers.get(
+        "sec-fetch-site"
+    ) in ("cross-site", "same-site"):
+        raise HTTPException(403, "请从工作台页面访问车端录包")
+
+
+def create_app(car_bags: CarBags | None = None) -> FastAPI:
+    car = car_bags or CarBags.from_env(store.cache_root)
     app = FastAPI(title="AIC Debug Studio", version="1.0.0")
     app.add_middleware(
         CORSMiddleware, allow_origins=["*"], allow_credentials=False,
@@ -385,6 +413,41 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "没有找到可导入的录包")
         job_id = jobs.submit(paths, store)
         return {"job_id": job_id, "count": len(paths)}
+
+    def imported_car_runs():
+        with store.lock:
+            return {row.get("bag_path"): row["id"] for row in store.bundles.values()}
+
+    @app.get("/api/car/bags", dependencies=[Depends(require_studio_origin)])
+    def list_car_bags():
+        try:
+            rows = car.list()
+        except CarBagError as error:
+            raise HTTPException(502, str(error)) from None
+        imported = imported_car_runs()
+        for row in rows:
+            path = car.local_path(row["name"], row["revision"])
+            row["run_id"] = imported.get(str(path)) or imported.get(str(path / "bag"))
+            row["downloaded"] = path.is_dir()
+            if row["supports_telemetry"]:
+                path = car.local_path(row["name"], row["revision"], "telemetry")
+                row["telemetry_run_id"] = imported.get(str(path)) or imported.get(str(path / "bag"))
+                row["telemetry_downloaded"] = path.is_dir()
+        return {"host": car.host, "bags": rows}
+
+    @app.post("/api/car/import", dependencies=[Depends(require_studio_origin)])
+    def import_car_bag(request: CarImportRequest):
+        path = car.local_path(request.name, request.revision, request.mode)
+        imported = imported_car_runs()
+        run_id = imported.get(str(path)) or imported.get(str(path / "bag"))
+        if run_id:
+            return {"run_id": run_id}
+        job_id = jobs.submit(
+            [path], store,
+            prepare=lambda progress: car.download(request.name, request.revision, progress, request.mode),
+            key=str(path),
+        )
+        return {"job_id": job_id}
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str):

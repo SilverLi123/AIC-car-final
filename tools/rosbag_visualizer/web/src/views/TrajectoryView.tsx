@@ -64,7 +64,7 @@ export function TrajectoryView({ bundle }: { bundle: RunBundle }) {
     <div className="view-scroll">
       <div className="view-pad stack">
         <div className="section-title-row">
-          <h2>Trajectory · 轨迹与地图分析</h2>
+          <h2>行驶轨迹</h2>
           <span className="desc">Odom XY 轨迹、关键事件位置、急弯 / 缓弯区间分析</span>
           <span style={{ marginLeft: 'auto' }}><SourceTag source="reconstructed" /></span>
         </div>
@@ -80,40 +80,40 @@ export function TrajectoryView({ bundle }: { bundle: RunBundle }) {
             <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="traj-canvas" style={{ height: 500 }} onClick={seekOnMap}>
               <defs>
                 <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
-                  <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#151a21" strokeWidth="1" />
+                  <path d="M 30 0 L 0 0 0 30" fill="none" stroke="var(--line-soft)" strokeWidth="1" />
                 </pattern>
               </defs>
               <rect width={WIDTH} height={HEIGHT} fill="url(#grid)" />
-              <path d={path} fill="none" stroke="#2e3540" strokeWidth="1.8" strokeLinecap="round" strokeDasharray="4 5" />
-              <path d={traveledPath} fill="none" stroke="#7a8799" strokeWidth="2.4" strokeLinecap="round" />
+              <path d={path} fill="none" stroke="#b8b1a5" strokeWidth="1.8" strokeLinecap="round" strokeDasharray="4 5" />
+              <path d={traveledPath} fill="none" stroke="#658575" strokeWidth="2.4" strokeLinecap="round" />
               {segments.map((item, index) => {
                 const part = points.filter((point) => point[0] >= item.start && point[0] <= item.end)
                 if (part.length < 2) return null
                 const d = part.map((point, i) => `${i ? 'L' : 'M'}${geometry.x(point[1]).toFixed(1)},${geometry.y(point[2]).toFixed(1)}`).join(' ')
-                return <path key={index} d={d} fill="none" stroke={item.kind === 'sharp' ? '#ff8f85' : '#79dfff'} strokeWidth="4" opacity="0.65" strokeLinecap="round" />
+                return <path key={index} d={d} fill="none" stroke={item.kind === 'sharp' ? 'var(--red)' : 'var(--blue)'} strokeWidth="4" opacity="0.65" strokeLinecap="round" />
               })}
               {eventPoints.map((event, index) => {
                 const point = points.reduce((best, current) => Math.abs(current[0] - event.t) < Math.abs(best[0] - event.t) ? current : best, points[0])
                 return (
                   <g key={index}>
-                    <circle cx={geometry.x(point[1])} cy={geometry.y(point[2])} r="5" fill={eventTone(event.kind)} stroke="#0a0c10" strokeWidth="1.5" />
+                    <circle cx={geometry.x(point[1])} cy={geometry.y(point[2])} r="5" fill={eventTone(event.kind)} stroke="var(--panel)" strokeWidth="1.5" />
                     <title>{`${event.label} · ${event.t.toFixed(2)}s`}</title>
                   </g>
                 )
               })}
               <g transform={`translate(${geometry.x(nearest[1])},${geometry.y(nearest[2])}) rotate(${-nearest[3] * 180 / Math.PI})`}>
-                <path d="M0,-9 L6,6 L0,3 L-6,6 Z" fill="#d7ff65" stroke="#171208" strokeWidth="0.8" />
+                <path d="M0,-9 L6,6 L0,3 L-6,6 Z" fill="var(--accent)" stroke="var(--panel)" strokeWidth="0.8" />
               </g>
             </svg>
             <div className="traj-hud">ODO XY · t={player.t.toFixed(2)}s · x={nearest[1].toFixed(2)} y={nearest[2].toFixed(2)} · 点击轨迹跳转</div>
-            <div className="traj-legend"><span style={{ color: '#ff8f85' }}>— 急弯</span><span style={{ color: '#79dfff' }}>— 缓弯</span><span style={{ color: '#d7ff65' }}>● 当前</span></div>
+            <div className="traj-legend"><span style={{ color: 'var(--red)' }}>— 急弯</span><span style={{ color: 'var(--blue)' }}>— 缓弯</span><span style={{ color: 'var(--accent)' }}>● 当前</span></div>
           </div>
           <div className="stack">
             <Panel title="任意时间区间分析" subtitle="净航向 / 累计转向 / 曲率">
               <div className="panel-body">
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
                   <input className="axis-input" value={start} onChange={(event) => setStart(event.target.value)} />
-                  <span style={{ color: '#676977' }}>→</span>
+                  <span style={{ color: 'var(--dim)' }}>→</span>
                   <input className="axis-input" value={end} onChange={(event) => setEnd(event.target.value)} />
                   <button className="btn small" onClick={analyze} disabled={pending}>{pending ? '计算…' : '计算'}</button>
                   <button className="btn small" onClick={() => { setStart(player.t.toFixed(2)); setEnd(Math.min(bundle.duration, player.t + 5).toFixed(2)) }}>取当前5s</button>
@@ -128,7 +128,7 @@ export function TrajectoryView({ bundle }: { bundle: RunBundle }) {
                     <span className="k">持续时间</span><span className="v">{fmtMetric(segment.duration, 2)} s</span>
                     <span className="k">平均 / 峰值速度</span><span className="v">{fmtMetric(segment.mean_speed, 2)} / {fmtMetric(segment.peak_speed, 2)}</span>
                   </div>
-                ) : <div style={{ color: '#676977', fontSize: 10.5 }}>输入时间区间后计算。分析仅作为后续 Fork 支路分类与地图记忆实验依据。</div>}
+                ) : <div style={{ color: 'var(--dim)', fontSize: 10.5 }}>输入时间区间后计算。分析仅作为后续 Fork 支路分类与地图记忆实验依据。</div>}
               </div>
             </Panel>
             <Panel title="弯道分割" subtitle="由 Odom 航向变化重构" actions={<span className="tag">{segments.length}</span>}>
