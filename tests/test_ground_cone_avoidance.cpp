@@ -1,0 +1,294 @@
+#include <cassert>
+#include <cmath>
+#include <iostream>
+
+#include "line_follower/ground_cone_avoidance.hpp"
+
+using line_follower::GroundConeAvoidance;
+using line_follower::GroundConeConfig;
+using line_follower::GroundConeDecision;
+using line_follower::GroundConeInput;
+using line_follower::GroundConePhase;
+using line_follower::GroundHomography;
+
+namespace
+{
+
+// Invert checked_default_20261030() approximately along center u=340.5 for clean test inputs:
+// X_right = (u - 340.5) / den, Y_fwd = (-0.457844*v + 429.4079) / den, den = 8.890323*v - 1607.003
+void ground_to_pixel(
+  const GroundHomography & gh, double x_fwd_cam_m, double y_left_m, double * out_u, double * out_v)
+{
+  const double a = gh.h[4];
+  const double b = gh.h[5];
+  const double c = gh.h[7];
+  const double d = gh.h[8];
+  const double v = (b - d * x_fwd_cam_m) / (c * x_fwd_cam_m - a);
+  const double den = c * v + d;
+  const double u = -y_left_m * den - gh.h[2];
+  *out_u = u;
+  *out_v = v;
+}
+
+GroundConeConfig make_ring_cfg()
+{
+  GroundConeConfig cfg;
+  cfg.vehicle_half_width_m = 0.095;
+  cfg.front_overhang_m = 0.155;
+  cfg.rear_overhang_m = 0.120;
+  cfg.safety_margin_m = 0.025;
+  cfg.rear_clear_margin_m = 0.055;
+  cfg.max_lat_accel_mps2 = 0.38;
+  cfg.recovery_sec = 0.45;
+  cfg.max_yaw_rate_rps = 1.45;
+  cfg.max_pass_speed_mps = 0.60;
+  cfg.tight_gap_speed_mps = 0.30;
+  cfg.min_pass_speed_mps = 0.25;
+  cfg.lock_dist_m = 0.52;
+  cfg.preview_override_control = false;
+  return cfg;
+}
+
+void test_preview_does_not_override_steering_and_avoids_far_flip()
+{
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  gca.set_homography(gh);
+  gca.set_config(make_ring_cfg());
+
+  // Far detection at x_cam = 0.64m (x_body = 0.795m > lock_dist + front_overhang = 0.675m)
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.64, 0.05, &u_c, &v_c);
+  ground_to_pixel(gh, 0.64, 0.23, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.64, -0.24, &u_r, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 10.0;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 10.0;
+  in.cone_right_u = u_c + 10.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_x_m = 1.0;
+  in.odom_y_m = 0.0;
+  in.odom_yaw_rad = 0.0;
+  in.odom_speed_mps = 0.58;
+  in.nominal_speed_mps = 0.58;
+  in.nominal_yaw_rps = -0.35;
+  in.line_target_valid = true;
+  in.line_target_u = 340.5;
+
+  const GroundConeDecision d1 = gca.step(in);
+  assert(d1.phase == GroundConePhase::PREVIEW);
+  assert(!d1.override_control);
+  assert(std::abs(d1.speed - 0.58) < 1e-9);
+  assert(std::abs(d1.yaw - (-0.35)) < 1e-9);
+
+  // Move closer into lock window (x_cam = 0.45m, x_body = 0.605m) with second hit
+  in.now_sec = 10.04;
+  in.odom_x_m = 1.19;
+  ground_to_pixel(gh, 0.45, 0.05, &u_c, &v_c);
+  ground_to_pixel(gh, 0.45, 0.23, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.45, -0.24, &u_r, &v_tmp);
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+
+  const GroundConeDecision d2 = gca.step(in);
+  assert(d2.phase == GroundConePhase::LOCKED);
+  assert(d2.override_control);
+  assert(d2.side == -1);  // right gap (0.29 - r) > left gap (0.18 - r)
+  std::cout << "[PASS] test_preview_does_not_override_steering_and_avoids_far_flip\n";
+}
+
+void test_rear_clear_hold_and_recovering_respect_physical_lat_accel_cap()
+{
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  GroundConeConfig cfg = make_ring_cfg();
+  cfg.max_lat_accel_mps2 = 0.38;
+  cfg.max_yaw_rate_rps = 1.45;
+  gca.set_homography(gh);
+  gca.set_config(cfg);
+
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.40, 0.10, &u_c, &v_c);
+  ground_to_pixel(gh, 0.40, 0.24, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.40, -0.24, &u_r, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 1.00;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 10.0;
+  in.cone_right_u = u_c + 10.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_speed_mps = 0.55;
+  in.nominal_speed_mps = 0.55;
+  in.nominal_yaw_rps = -0.20;
+  in.line_target_valid = true;
+  in.line_target_u = 340.5;
+
+  const GroundConeDecision lock_d = gca.step(in);
+  assert(lock_d.phase == GroundConePhase::LOCKED);
+  assert(lock_d.side == -1);
+
+  // Cone leaves FOV and enters REAR_CLEAR_HOLD while curve asks for huge -1.85 rad/s at odom_v = 0.51
+  in.now_sec = 1.05;
+  in.cone_seen = false;
+  in.odom_x_m = 0.42;  // cone_x = 0.555 - 0.42 = 0.135m < front_overhang + 0.14
+  in.odom_speed_mps = 0.51;
+  in.nominal_speed_mps = 0.36;
+  in.nominal_yaw_rps = -1.85;
+
+  const GroundConeDecision hold_d = gca.step(in);
+  assert(hold_d.phase == GroundConePhase::REAR_CLEAR_HOLD);
+  assert(in.odom_speed_mps * std::abs(hold_d.yaw) <= 0.38 * 1.25 + 1e-6);
+
+  // Advance until rear bumper clears (2 consecutive clear_votes required) -> RECOVERING must also obey physical lat-accel cap
+  in.now_sec = 1.50;
+  in.odom_x_m = 0.80;
+  const GroundConeDecision clear_v1 = gca.step(in);
+  assert(clear_v1.phase == GroundConePhase::REAR_CLEAR_HOLD);
+  assert(in.odom_speed_mps * std::abs(clear_v1.yaw) <= 0.38 * 1.25 + 1e-6);
+
+  in.now_sec = 1.54;
+  in.odom_x_m = 0.82;
+  const GroundConeDecision rec_trigger = gca.step(in);
+  assert(rec_trigger.phase == GroundConePhase::RECOVERING);
+  assert(in.odom_speed_mps * std::abs(rec_trigger.yaw) <= 0.38 * 1.25 + 1e-6);
+
+  in.now_sec = 1.58;
+  in.odom_x_m = 0.84;
+  const GroundConeDecision rec_d = gca.step(in);
+  assert(rec_d.phase == GroundConePhase::RECOVERING);
+  assert(in.odom_speed_mps * std::abs(rec_d.yaw) <= 0.38 * 1.25 + 1e-6);
+  std::cout << "[PASS] test_rear_clear_hold_and_recovering_respect_physical_lat_accel_cap\n";
+}
+
+void test_stale_rotated_lane_edges_are_not_carried_across_cones()
+{
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  gca.set_homography(gh);
+  gca.set_config(make_ring_cfg());
+
+  // Cone 1 on straight heading
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.40, 0.10, &u_c, &v_c);
+  ground_to_pixel(gh, 0.40, 0.24, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.40, -0.24, &u_r, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 1.00;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 10.0;
+  in.cone_right_u = u_c + 10.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_speed_mps = 0.50;
+  in.nominal_speed_mps = 0.50;
+  in.nominal_yaw_rps = 0.0;
+  in.line_target_valid = true;
+  in.line_target_u = 340.5;
+  gca.step(in);
+
+  // Clear Cone 1 completely
+  in.now_sec = 1.40;
+  in.cone_seen = false;
+  in.odom_x_m = 0.85;
+  gca.step(in);
+  in.now_sec = 1.45;
+  gca.step(in);
+  in.now_sec = 2.00;  // recovery complete
+  const GroundConeDecision done_d = gca.step(in);
+  assert(done_d.phase == GroundConePhase::IDLE);
+
+  // Cone 2 appears after car turned 90 deg right without bounded road_edges_valid
+  in.now_sec = 3.00;
+  in.odom_x_m = 1.50;
+  in.odom_y_m = -0.80;
+  in.odom_yaw_rad = -1.57;
+  ground_to_pixel(gh, 0.42, 0.09, &u_c, &v_c);
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.road_edges_valid = false;
+  in.line_target_valid = true;
+  in.line_target_u = 355.0;
+
+  const GroundConeDecision c2_d = gca.step(in);
+  assert(c2_d.left_gap_m + c2_d.right_gap_m + 2.0 * c2_d.cone_r_m < 0.70);
+  std::cout << "[PASS] test_stale_rotated_lane_edges_are_not_carried_across_cones\n";
+}
+
+void test_nominal_clearly_safe_preserves_high_pass_speed()
+{
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  gca.set_homography(gh);
+  gca.set_config(make_ring_cfg());  // max_pass_speed_mps = 0.60
+
+  // Cone sits cleanly at left edge (y = +0.18m) while nominal line target is at y = -0.05m
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, u_nom = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.42, 0.18, &u_c, &v_c);
+  ground_to_pixel(gh, 0.42, 0.25, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.42, -0.25, &u_r, &v_tmp);
+  ground_to_pixel(gh, 0.42, -0.05, &u_nom, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 5.0;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 6.0;
+  in.cone_right_u = u_c + 6.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_speed_mps = 0.60;
+  in.nominal_speed_mps = 0.60;
+  in.nominal_yaw_rps = -0.10;
+  in.line_target_valid = true;
+  in.line_target_u = u_nom;
+
+  const GroundConeDecision d = gca.step(in);
+  assert(d.phase == GroundConePhase::LOCKED);
+  assert(d.side == -1);
+  assert(d.speed >= 0.56);
+  std::cout << "[PASS] test_nominal_clearly_safe_preserves_high_pass_speed\n";
+}
+
+}  // namespace
+
+int main()
+{
+  test_preview_does_not_override_steering_and_avoids_far_flip();
+  test_rear_clear_hold_and_recovering_respect_physical_lat_accel_cap();
+  test_stale_rotated_lane_edges_are_not_carried_across_cones();
+  test_nominal_clearly_safe_preserves_high_pass_speed();
+  std::cout << "ALL 4 GROUND CONE AVOIDANCE TESTS PASSED.\n";
+  return 0;
+}

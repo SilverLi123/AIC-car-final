@@ -20,6 +20,7 @@
 #include <std_msgs/msg/string.hpp>
 
 #include "line_follower/ring_digit_pass.hpp"
+#include "line_follower/track_digit_decision.hpp"
 
 namespace ring_digit = line_follower::ring_digit;
 
@@ -70,6 +71,8 @@ public:
     dual_track_hold_time_ = std::max(0.0, this->declare_parameter<double>("dual_track_hold_time", 0.30));
     border_margin_x_ = std::clamp(this->declare_parameter<double>("border_margin_x", 0.16), 0.02, 0.30);
     min_track_y_ = std::clamp(this->declare_parameter<double>("min_track_y", 0.45), 0.0, 0.90);
+    obs_window_size_ = std::clamp(static_cast<int>(this->declare_parameter<int>("obs_window_size", 14)), 3, 30);
+    zone_gold_cy_ = std::clamp(this->declare_parameter<double>("zone_gold_cy", 0.62), 0.40, 0.85);
     cross_below_margin_ = std::clamp(this->declare_parameter<double>("cross_below_margin", 0.14), 0.02, 0.30);
     border_early_margin_ = std::clamp(this->declare_parameter<double>("border_early_margin", 0.16), 0.01, 0.25);
     min_winner_share_ = std::clamp(this->declare_parameter<double>("min_winner_share", 0.50), 0.0, 1.0);
@@ -160,19 +163,7 @@ private:
     std::deque<TrackObs> obs;
   };
 
-  struct TrackEval
-  {
-    int digit{-1};
-    double max_conf{0.0};
-    int label_count{0};
-    int confident_label_count{0};
-    double share{0.0};
-    double cx{0.5};
-    double cy{0.5};
-    bool crossed{false};
-    bool border_ready{false};
-    bool approaching{false};
-  };
+  using TrackEval = line_follower::TrackEval;
 
   struct TimedOdom
   {
@@ -334,83 +325,12 @@ private:
     double border_early,
     double min_normal_dy_travel,
     int min_border_obs,
-    double min_vote_confidence)
+    double min_vote_confidence,
+    double zone_gold_cy = 0.62)
   {
-    std::array<double, 9> scores{};
-    std::array<int, 9> counts{};
-    std::array<int, 9> confident_counts{};
-    std::array<double, 9> max_confs{};
-    double total_w = 0.0;
-
-    const size_t n = tr.obs.size();
-    for (size_t i = 0; i < n; ++i) {
-      const auto & o = tr.obs[i];
-      if (o.digit < 1 || o.digit > 8) {
-        continue;
-      }
-      // 3.6MB BPU YOLOv8 在中距离清晰区（cy=0.52~0.70，完整入框）准确率 85~93%；
-      // 贴近底边（cy>0.74）或左右边缘被裁切（cx<0.10 或 cx>0.90）时严重透视畸变易跳类。
-      // 因此采用清晰区高斯钟形权重 + 裁边降权 + 温和时间衰减，避免单帧近距误检覆盖清晰期投票。
-      const double age = static_cast<double>(n - 1 - i);
-      const double w_rec = std::pow(0.92, age);
-      const double dy_gold = (o.cy - 0.62) / 0.12;
-      const double w_zone = 0.30 + 0.70 * std::exp(-0.5 * dy_gold * dy_gold);
-      const double edge_dist = std::min(o.cx, 1.0 - o.cx);
-      const double w_edge = (edge_dist < 0.10) ? (0.45 + 5.5 * edge_dist) : 1.0;
-      const double w = w_rec * w_zone * w_edge * std::pow(std::max(0.05, o.conf), 2.0);
-      scores[o.digit] += w;
-      counts[o.digit] += 1;
-      confident_counts[o.digit] += (o.conf >= min_vote_confidence);
-      max_confs[o.digit] = std::max(max_confs[o.digit], o.conf);
-      total_w += w;
-    }
-
-    TrackEval ev{};
-    int best_d = -1;
-    double best_score = -1.0;
-    for (int d = 1; d <= 8; ++d) {
-      if (scores[d] > best_score ||
-          (std::abs(scores[d] - best_score) < 1e-9 && d > best_d))
-      {
-        if (counts[d] > 0) {
-          best_score = scores[d];
-          best_d = d;
-        }
-      }
-    }
-    if (best_d < 0) {
-      return ev;
-    }
-
-    ev.digit = best_d;
-    ev.max_conf = max_confs[best_d];
-    ev.label_count = counts[best_d];
-    ev.confident_label_count = confident_counts[best_d];
-    ev.share = (total_w > 1e-9) ? (best_score / total_w) : 0.0;
-    ev.cx = tr.cx;
-    ev.cy = tr.cy;
-
-    // 真实地面数字从上方进入触发带（放宽至 +0.08 兼容岔路口右侧大角度晚入框数字）
-    const bool valid_approach = (tr.first_cy <= y_ref + 0.08);
-    const bool near_border = (tr.cx <= border_margin_x || tr.cx >= (1.0 - border_margin_x));
-    const double dy_travel = tr.max_cy - tr.first_cy;
-
-    ev.crossed =
-      valid_approach &&
-      (tr.cy >= y_ref - y_tol) &&
-      (tr.cy <= y_ref + cross_below) &&
-      (dy_travel >= min_normal_dy_travel);
-    ev.border_ready =
-      valid_approach &&
-      near_border &&
-      (static_cast<int>(tr.obs.size()) >= min_border_obs) &&
-      (tr.cy >= y_ref - border_early) &&
-      (dy_travel >= 0.005);
-    ev.approaching =
-      valid_approach &&
-      (tr.cy >= y_ref - 0.12) &&
-      (tr.cy < y_ref - y_tol);
-    return ev;
+    return line_follower::evaluate_digit_track(
+      tr, y_ref, y_tol, cross_below, border_margin_x, border_early,
+      min_normal_dy_travel, min_border_obs, zone_gold_cy, min_vote_confidence);
   }
 
   void detection_callback(const ai_msgs::msg::PerceptionTargets::SharedPtr msg)
@@ -616,7 +536,7 @@ private:
           tr.last_t = now;
           tr.max_cy = std::max(tr.max_cy, cy);
           tr.obs.push_back(TrackObs{now, digit, static_cast<double>(roi.confidence), cx, cy});
-          while (tr.obs.size() > 14) {
+          while (tr.obs.size() > static_cast<size_t>(obs_window_size_)) {
             tr.obs.pop_front();
           }
         } else {
@@ -645,18 +565,21 @@ private:
     std::vector<TrackEval> ready;
     std::vector<ring_digit::Candidate> ring_candidates;
     std::vector<TrackEval> pair_early_candidates;
+    std::vector<const DigitTrack *> unready_tracks;
     bool has_approaching_other = false;
     double max_ready_y = 0.0;
     bool any_border_urgent = false;
 
     for (const auto & tr : tracks_) {
       if (static_cast<int>(tr.obs.size()) < frame_window_) {
+        unready_tracks.push_back(&tr);
         continue;
       }
       const TrackEval ev = evaluate_track(
         tr, y_ref, eff_y_tol, cross_below_margin_, border_margin_x_, border_early_margin_,
-        min_normal_dy_travel_, min_border_obs_, min_winner_conf_);
+        min_normal_dy_travel_, min_border_obs_, min_winner_conf_, zone_gold_cy_);
       if (ev.digit < 0) {
+        unready_tracks.push_back(&tr);
         continue;
       }
       if (enable_ring_digit_pass_) {
@@ -675,8 +598,11 @@ private:
         if (ev.border_ready && !ev.crossed) {
           any_border_urgent = true;
         }
-      } else if (ev.approaching) {
-        has_approaching_other = true;
+      } else {
+        unready_tracks.push_back(&tr);
+        if (ev.approaching) {
+          has_approaching_other = true;
+        }
       }
 
       // 车道内并排双数字提前对中候选：非边缘目标、高共识 (>=4帧 & 占比>=0.70)、进入提前触发带
@@ -688,6 +614,17 @@ private:
           tr.first_cy <= y_ref + 0.08)
       {
         pair_early_candidates.push_back(ev);
+      }
+    }
+
+    if (!enable_ring_digit_pass_ && !ready.empty() && !has_approaching_other) {
+      for (const auto * utr : unready_tracks) {
+        if (line_follower::is_counterpart_pending(
+              *utr, ready, y_ref, cross_below_margin_, min_winner_conf_))
+        {
+          has_approaching_other = true;
+          break;
+        }
       }
     }
 
@@ -762,20 +699,11 @@ private:
       return;
     }
 
-    const auto winner = *std::max_element(
-      credible.begin(), credible.end(),
-      [](const TrackEval & a, const TrackEval & b) {
-        if (a.digit != b.digit) {
-          return a.digit < b.digit;
-        }
-        if (std::abs(a.share - b.share) > 1e-6) {
-          return a.share < b.share;
-        }
-        return a.max_conf < b.max_conf;
-      });
+    const auto winner = line_follower::pick_winning_track(credible);
 
     // 若胜出数字基本就在当前车头正前方（|x_diff| < min_turn_x_diff_），不抢占巡线通道。
-    const double win_x_diff = winner.cx - last_centroid_norm_x_;
+    const double win_x_diff = line_follower::compute_digit_turn_x_diff(
+      winner.cx, last_centroid_norm_x_, use_image_center_ref_);
     if (std::abs(win_x_diff) < min_turn_x_diff_) {
       RCLCPP_INFO(
         get_logger(),
@@ -1036,6 +964,8 @@ private:
   double dual_track_hold_time_{0.30};
   double border_margin_x_{0.16};
   double min_track_y_{0.45};
+  int obs_window_size_{14};
+  double zone_gold_cy_{0.62};
   double cross_below_margin_{0.14};
   double border_early_margin_{0.16};
   double min_winner_share_{0.50};

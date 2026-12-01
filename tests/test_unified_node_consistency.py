@@ -94,9 +94,12 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
         files = [
             PKG_DIR / "include" / "line_follower" / "line_follower_node.hpp",
             PKG_DIR / "include" / "line_follower" / "fork_semifinal_line_follower_node.hpp",
+            PKG_DIR / "include" / "line_follower" / "fork_map_memory.hpp",
+            PKG_DIR / "include" / "line_follower" / "ground_cone_avoidance.hpp",
             PKG_DIR / "include" / "line_follower" / "passable_gap_guidance.hpp",
             PKG_DIR / "include" / "line_follower" / "red_lat_accel_limiter.hpp",
             PKG_DIR / "include" / "line_follower" / "ring_digit_pass.hpp",
+            PKG_DIR / "include" / "line_follower" / "track_digit_decision.hpp",
             PKG_DIR / "src" / "line_follower_node.cpp",
             PKG_DIR / "src" / "fork_semifinal_line_follower_node.cpp",
             PKG_DIR / "src" / "detection_turn_controller.cpp",

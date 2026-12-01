@@ -66,6 +66,14 @@ struct RedAvoidRuntime
   double w_right_px{0.0};
   bool dead_end_decided{false};
   int dead_end_dir{0};
+
+  bool road_edges_valid{false};
+  double road_left_u{0.0};
+  double road_right_u{0.0};
+  bool road_left_bounded{false};
+  bool road_right_bounded{false};
+  double cone_base_left_u{0.0};
+  double cone_base_right_u{0.0};
 };
 
 RedAvoidRuntime g_red_avoid;
@@ -314,6 +322,8 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("red_intrusion_full_ratio", 0.48);
   this->declare_parameter("red_zone_return_yaw_limit", 9.9);
   this->declare_parameter("red_cone_return_yaw_limit", 9.9);
+  this->declare_parameter("red_cone_close_no_return_ratio", 1.0);
+  this->declare_parameter("red_close_suppress_excess_edge", false);
   this->declare_parameter("red_avoid_yaw_slew_rate", 0.0);
   this->declare_parameter("red_avoid_release_hold_sec", 0.35);
   this->declare_parameter("red_roi_top_ratio", -1.0);
@@ -322,6 +332,8 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("red_cone_entry_speed", 0.0);
   this->declare_parameter("red_avoid_max_lat_accel", 0.0);
   this->declare_parameter("red_avoid_highspeed_slew_ref_speed", 0.0);
+  this->declare_parameter("enable_red_predictive_speed", false);
+  this->declare_parameter("red_predictive_max_lat_accel", 0.42);
 
   // 岔路内支路 ┤ 丁字路口安全并线（默认关闭，仅在岔路图配置开启）
   this->declare_parameter("enable_tjunction_merge", false);
@@ -341,6 +353,29 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("tjunction_max_arm_dist", 0.0);
   this->declare_parameter("tjunction_confirm_frames", 1);
   this->declare_parameter("tjunction_adaptive_handoff", false);
+
+  // 岔路轻量地图记忆（默认关闭；先以 Shadow 观测模式验证，不改动控制权）
+  this->declare_parameter("enable_fork_map_memory_shadow", false);
+  this->declare_parameter("enable_fork_map_memory_tmerge_arm", false);
+  this->declare_parameter("fork_map_state_topic", "/fork_map_memory/state");
+
+  // 地面单应矩阵 + 扫掠走廊红锥避让（默认关闭；Ring/Fork 通用）
+  this->declare_parameter("enable_ground_cone_avoidance", false);
+  this->declare_parameter("ground_cone_shadow_only", true);
+  this->declare_parameter("ground_cone_calibration_file", "");
+  this->declare_parameter("ground_cone_state_topic", "/ground_cone_avoidance/state");
+  this->declare_parameter("ground_cone_vehicle_half_width", 0.095);
+  this->declare_parameter("ground_cone_front_overhang", 0.155);
+  this->declare_parameter("ground_cone_rear_overhang", 0.120);
+  this->declare_parameter("ground_cone_safety_margin", 0.015);
+  this->declare_parameter("ground_cone_rear_clear_margin", 0.020);
+  this->declare_parameter("ground_cone_max_lat_accel", 0.38);
+  this->declare_parameter("ground_cone_recovery_sec", 0.25);
+  this->declare_parameter("ground_cone_max_pass_speed", 0.54);
+  this->declare_parameter("ground_cone_tight_gap_speed", 0.26);
+  this->declare_parameter("ground_cone_min_pass_speed", 0.22);
+  this->declare_parameter("ground_cone_lock_dist", 0.46);
+  this->declare_parameter("ground_cone_preview_override", true);
 
   // 红色避障只允许减速，不允许停车。无论红线还是红锥，最低保持该前进速度。
   this->declare_parameter("red_min_forward_speed", 0.06);
@@ -500,6 +535,10 @@ void LineFollowerNode::declare_parameters()
   red_latch_clear_frames_ = std::max<int>(1, static_cast<int>(this->get_parameter("red_latch_clear_frames").as_int()));
   red_divider_angle_deg_ = this->get_parameter("red_divider_angle_deg").as_double();
   red_divider_angle_rad_ = red_divider_angle_deg_ * (M_PI / 180.0);
+  enable_red_predictive_speed_ =
+    this->get_parameter("enable_red_predictive_speed").as_bool();
+  red_predictive_max_lat_accel_ = std::max(
+    0.15, this->get_parameter("red_predictive_max_lat_accel").as_double());
 
   enable_tjunction_merge_ = this->get_parameter("enable_tjunction_merge").as_bool();
   tjunction_merge_direction_ =
@@ -529,6 +568,73 @@ void LineFollowerNode::declare_parameters()
     1, static_cast<int>(this->get_parameter("tjunction_confirm_frames").as_int()));
   tjunction_adaptive_handoff_ = this->get_parameter("tjunction_adaptive_handoff").as_bool();
 
+  enable_fork_map_memory_shadow_ =
+    this->get_parameter("enable_fork_map_memory_shadow").as_bool();
+  enable_fork_map_memory_tmerge_arm_ =
+    this->get_parameter("enable_fork_map_memory_tmerge_arm").as_bool();
+  fork_map_state_topic_ = this->get_parameter("fork_map_state_topic").as_string();
+
+  enable_ground_cone_avoidance_ =
+    this->get_parameter("enable_ground_cone_avoidance").as_bool();
+  ground_cone_shadow_only_ =
+    this->get_parameter("ground_cone_shadow_only").as_bool();
+  ground_cone_calibration_file_ =
+    this->get_parameter("ground_cone_calibration_file").as_string();
+  ground_cone_state_topic_ =
+    this->get_parameter("ground_cone_state_topic").as_string();
+
+  GroundConeConfig gcfg;
+  gcfg.vehicle_half_width_m = std::max(
+    0.05, this->get_parameter("ground_cone_vehicle_half_width").as_double());
+  gcfg.front_overhang_m = std::max(
+    0.05, this->get_parameter("ground_cone_front_overhang").as_double());
+  gcfg.rear_overhang_m = std::max(
+    0.03, this->get_parameter("ground_cone_rear_overhang").as_double());
+  gcfg.safety_margin_m = std::max(
+    0.0, this->get_parameter("ground_cone_safety_margin").as_double());
+  gcfg.rear_clear_margin_m = std::max(
+    0.01, this->get_parameter("ground_cone_rear_clear_margin").as_double());
+  gcfg.max_lat_accel_mps2 = std::max(
+    0.15, this->get_parameter("ground_cone_max_lat_accel").as_double());
+  gcfg.recovery_sec = std::max(
+    0.15, this->get_parameter("ground_cone_recovery_sec").as_double());
+  gcfg.min_pass_speed_mps = std::max(
+    0.10, this->get_parameter("ground_cone_min_pass_speed").as_double());
+  gcfg.max_pass_speed_mps = std::max(
+    gcfg.min_pass_speed_mps, this->get_parameter("ground_cone_max_pass_speed").as_double());
+  gcfg.tight_gap_speed_mps = std::clamp(
+    this->get_parameter("ground_cone_tight_gap_speed").as_double(),
+    gcfg.min_pass_speed_mps, gcfg.max_pass_speed_mps);
+  gcfg.lock_dist_m = std::clamp(
+    this->get_parameter("ground_cone_lock_dist").as_double(), 0.28, 0.78);
+  gcfg.preview_override_control =
+    this->get_parameter("ground_cone_preview_override").as_bool();
+  gcfg.max_yaw_rate_rps = std::min(
+    max_yaw_rate_,
+    std::max(0.40, this->get_parameter("red_avoid_max_yaw_rate").as_double()));
+  ground_cone_avoidance_.set_config(gcfg);
+
+  if (enable_ground_cone_avoidance_) {
+    GroundHomography gh;
+    const std::string cal_hint = ground_cone_calibration_file_.empty() ?
+      std::string("config/precision_parking/ground_checked_20261030.json") :
+      ground_cone_calibration_file_;
+    if (gh.load_from_json_with_search(cal_hint)) {
+      ground_cone_avoidance_.set_homography(gh);
+      RCLCPP_INFO(
+        this->get_logger(),
+        "[GroundCone] Loaded homography calibration (%s, mode=%s, front=%.3fm, hw=%.3fm, rear=%.3fm).",
+        cal_hint.c_str(), ground_cone_shadow_only_ ? "SHADOW" : "ACTIVE",
+        gcfg.front_overhang_m, gcfg.vehicle_half_width_m, gcfg.rear_overhang_m);
+    } else {
+      RCLCPP_ERROR(
+        this->get_logger(),
+        "[GroundCone] Failed to load validated homography from '%s'; disabling ground cone avoidance.",
+        cal_hint.c_str());
+      enable_ground_cone_avoidance_ = false;
+    }
+  }
+
   line_lost_stop_time_ = this->get_parameter("line_lost_stop_time").as_double();
   speed_gain_damping_ = this->get_parameter("speed_gain_damping").as_double();
   publish_debug_image_ = this->get_parameter("publish_debug_image").as_bool();
@@ -542,6 +648,14 @@ void LineFollowerNode::setup_interfaces()
   }
   stop_pub_ = this->create_publisher<geometry_msgs::msg::Twist>(stop_cmd_topic_, 10);
   state_pub_ = this->create_publisher<std_msgs::msg::String>(line_state_topic_, 10);
+  if (enable_fork_map_memory_shadow_ && !fork_map_state_topic_.empty()) {
+    fork_map_state_pub_ = this->create_publisher<std_msgs::msg::String>(fork_map_state_topic_, 10);
+  }
+  if (enable_ground_cone_avoidance_ && !ground_cone_state_topic_.empty()) {
+    ground_cone_state_pub_ =
+      this->create_publisher<std_msgs::msg::String>(ground_cone_state_topic_, 10);
+  }
+  ground_cone_last_log_time_ = this->now();
   centroid_pub_ = this->create_publisher<geometry_msgs::msg::Point>(line_centroid_topic_, 10);
 
   // 队列深度 1（保持 RELIABLE 与 camera.py 匹配）：始终消费最新一帧，消除 0.3s+ 图像积压延迟
@@ -631,6 +745,14 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     tjunction_narrow_frames_ = 0;
     tjunction_wall_confirm_ = 0;
     post_yellow_curve_logged_ = false;
+    fork_map_memory_.reset_lap(odom_total_dist_m_, odom_unwrapped_yaw_rad_, true);
+    fork_map_last_logged_segment_ = ForkSegment::START_CORRIDOR;
+    fork_map_last_logged_branch_ = ForkBranch::UNKNOWN;
+    fork_map_last_arm_ = false;
+    fork_map_last_log_dist_m_ = -1.0;
+    det_right_pulse_active_ = false;
+    ground_cone_avoidance_.reset();
+    ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
 
     intersection_active_ = false;
     intersection_end_time_ = this->now();
@@ -677,6 +799,27 @@ void LineFollowerNode::odom_callback(const nav_msgs::msg::Odometry::SharedPtr ms
 {
   const auto now = this->now();
   const double v = msg->twist.twist.linear.x;
+  odom_x_m_ = msg->pose.pose.position.x;
+  odom_y_m_ = msg->pose.pose.position.y;
+  const auto & q = msg->pose.pose.orientation;
+  const double siny_cosp = 2.0 * (q.w * q.z + q.x * q.y);
+  const double cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
+  const double raw_yaw = std::atan2(siny_cosp, cosy_cosp);
+  if (odom_yaw_initialized_) {
+    double dy = raw_yaw - odom_prev_raw_yaw_;
+    while (dy > M_PI) {
+      dy -= 2.0 * M_PI;
+    }
+    while (dy < -M_PI) {
+      dy += 2.0 * M_PI;
+    }
+    odom_unwrapped_yaw_rad_ += dy;
+  } else {
+    odom_yaw_initialized_ = true;
+  }
+  odom_prev_raw_yaw_ = raw_yaw;
+  odom_angular_z_ = msg->twist.twist.angular.z;
+
   if (odom_received_) {
     const double dt = (now - odom_receive_time_).seconds();
     if (dt > 0.0 && dt < 0.5) {
@@ -690,10 +833,17 @@ void LineFollowerNode::odom_callback(const nav_msgs::msg::Odometry::SharedPtr ms
 
 void LineFollowerNode::detection_cmd_callback(const geometry_msgs::msg::Twist::SharedPtr msg)
 {
-  if (!enable_tjunction_merge_ || !start_enabled_ || !msg) {
+  if (!start_enabled_ || !msg) {
     return;
   }
   const auto now = this->now();
+  if (msg->angular.z <= -0.25) {
+    det_right_pulse_active_ = true;
+    det_right_pulse_until_ = now + rclcpp::Duration::from_seconds(0.35);
+  }
+  if (!enable_tjunction_merge_) {
+    return;
+  }
   // On fork map, turning right (angular.z < -0.25) after yellow count == tjunction_arm_yellow_count_
   // enters the inner shortcut branch that terminates at the ┤ T-junction.
   if (yellow_line_detection_count_ >= tjunction_arm_yellow_count_ &&
@@ -797,6 +947,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   TrackState current_state = TrackState::LOST;
   bool publish_stop_cmd = false;
   bool publish_avoid_cmd = false;
+  bool tjunction_triggered_this_tick = false;
+  bool tjunction_completed_this_tick = false;
 
   // ============================================================
   // 红色避障检测与投票（双路：实心红锥 + 镂空红禁行区；最近威胁优先 + 方向锁存）
@@ -1138,6 +1290,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       yellow_line_detection_time_ = now;
       yellow_last_dist_m_ = odom_total_dist_m_;
       yellow_last_dist_valid_ = true;
+      if (enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_) {
+        fork_map_memory_.on_yellow_line(yellow_line_detection_count_, odom_total_dist_m_);
+      }
       visual_finish_confirm_frames_ = 0;
       visual_finish_pre_hits_ = 0;
       visual_finish_window_active_ = false;
@@ -1215,7 +1370,6 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
 
     visual_finish_window_active_ = false;
     visual_finish_pre_hits_ = 0;
-
     if (in_stage1_stop) {
       if (finish_frame_match) {
         visual_finish_confirm_frames_++;
@@ -1493,6 +1647,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         tjunction_active_ = false;
         tjunction_armed_ = false;
         tjunction_done_ = true;
+        tjunction_completed_this_tick = true;
         tjunction_wall_confirm_ = 0;
         if (!red_handoff_exit) {
           red_committed_dir_ = 0;
@@ -1598,6 +1753,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
           tjunction_suppresses_red = true;
           if (tjunction_wall_confirm_ >= tjunction_confirm_frames_) {
             tjunction_active_ = true;
+            tjunction_triggered_this_tick = true;
             tjunction_start_time_ = now;
             red_committed_dir_ = 0;
             linear_speed = tjunction_merge_speed_;
@@ -1647,7 +1803,13 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     linear_speed, odom_linear_speed_, red_odom_fresh);
 
   bool soft_cone_avoid_applied = false;
-  if (!yellow_stop_now && !tjunction_active_ && soft_red_enabled) {
+  const double pre_avoid_nominal_speed = linear_speed;
+  const double pre_avoid_nominal_yaw = yaw_rate;
+  const bool ground_owns_solid_cone =
+    enable_ground_cone_avoidance_ && !ground_cone_shadow_only_ &&
+    g_red_avoid.valid && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line;
+
+  if (!yellow_stop_now && !tjunction_active_ && soft_red_enabled && !ground_owns_solid_cone) {
     // 若正在确认 T 墙且红障企图往逆行/撞墙侧推，抑制该反向避障
     const bool blocked_by_tmerge =
       tjunction_suppresses_red &&
@@ -1675,6 +1837,11 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         std::abs(soft_red_yaw_bias) * (1.0 + repulsion_gain * risk);
       if (!passable_gap_enabled && red_enable_intrusion_scaling && !g_red_avoid.is_red_line) {
         repulsion_strength *= std::pow(clamp(red_intrusion_factor, 0.0, 1.0), 0.75);
+      }
+      if (enable_red_predictive_speed_ && !g_red_avoid.is_red_line &&
+          !g_red_avoid.is_red_zone && red_intrusion_factor > 0.15)
+      {
+        repulsion_strength *= (1.0 + 0.25 * (1.0 - risk));
       }
 
       if (g_curve_assist.reverse_curve_active) {
@@ -1761,10 +1928,25 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
             this->get_parameter(
               g_red_avoid.is_red_zone ? "red_zone_return_yaw_limit" : "red_cone_return_yaw_limit"
             ).as_double());
-          if (base_return_limit < max_yaw_rate_) {
-            const double excess_edge = clamp((edge_err - edge_guard_full) / 0.15, 0.0, 1.0);
+          const double close_no_ret_ratio = clamp(
+            this->get_parameter("red_cone_close_no_return_ratio").as_double(), 0.20, 1.0);
+          const bool close_suppress_excess =
+            this->get_parameter("red_close_suppress_excess_edge").as_bool();
+          double cone_return_limit = base_return_limit;
+          if (!g_red_avoid.is_red_zone && !g_red_avoid.is_red_line && close_no_ret_ratio < 0.99) {
+            const double near_start = g_red_avoid.effective_near_ratio;
+            const double span = std::max(0.05, close_no_ret_ratio - near_start);
+            const double close_t = clamp((bottom_ratio - near_start) / span, 0.0, 1.0);
+            cone_return_limit = base_return_limit * (1.0 - close_t);
+          }
+          if (cone_return_limit < max_yaw_rate_) {
+            const double excess_edge =
+              (close_suppress_excess && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line &&
+               bottom_ratio >= red_very_close_ratio) ?
+              0.0 :
+              clamp((edge_err - edge_guard_full) / 0.15, 0.0, 1.0);
             const double eff_return_limit =
-              base_return_limit + excess_edge * (max_yaw_rate_ - base_return_limit);
+              cone_return_limit + excess_edge * (max_yaw_rate_ - cone_return_limit);
             if (red_on_left) {
               yaw_rate = std::min(yaw_rate, eff_return_limit);
             } else {
@@ -1790,6 +1972,12 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         } else {
           safe_speed = std::max(0.14, red_base_speed * (1.0 - 0.38 * risk));
         }
+      } else if (enable_red_predictive_speed_ && !passable_gap_enabled && !g_red_avoid.is_red_line) {
+        const double yaw_need = std::max(0.35, std::abs(yaw_rate));
+        const double v_lat = red_predictive_max_lat_accel_ / yaw_need;
+        const double intrusion_load = clamp(red_intrusion_factor, 0.0, 1.0) * risk;
+        const double v_risk = red_base_speed * (1.0 - 0.32 * intrusion_load);
+        safe_speed = std::max(red_min_forward_speed, std::min(v_lat, v_risk));
       }
 
       linear_speed =
@@ -1872,6 +2060,93 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     red_slew_initialized_ = false;
   }
 
+  const bool ground_zone_or_line_busy =
+    (g_red_avoid.valid && (g_red_avoid.is_red_zone || g_red_avoid.is_red_line)) || red_turning_;
+  if (enable_ground_cone_avoidance_ && !yellow_stop_now && !tjunction_active_ &&
+      !ground_zone_or_line_busy)
+  {
+    GroundConeInput gci;
+    gci.now_sec = now.seconds();
+    gci.cone_seen =
+      g_red_avoid.valid && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line;
+    gci.cone_u = g_red_avoid.bottom_img.x;
+    gci.cone_v = g_red_avoid.bottom_img.y;
+    gci.cone_left_u = g_red_avoid.cone_base_left_u;
+    gci.cone_right_u = g_red_avoid.cone_base_right_u;
+    gci.road_edges_valid = g_red_avoid.road_edges_valid;
+    gci.road_left_u = g_red_avoid.road_left_u;
+    gci.road_right_u = g_red_avoid.road_right_u;
+    gci.road_left_bounded = g_red_avoid.road_left_bounded;
+    gci.road_right_bounded = g_red_avoid.road_right_bounded;
+    gci.odom_valid = red_odom_fresh;
+    gci.odom_x_m = odom_x_m_;
+    gci.odom_y_m = odom_y_m_;
+    gci.odom_yaw_rad = odom_unwrapped_yaw_rad_;
+    gci.odom_speed_mps = odom_linear_speed_;
+    gci.nominal_speed_mps = pre_avoid_nominal_speed;
+    gci.nominal_yaw_rps = pre_avoid_nominal_yaw;
+    gci.line_target_valid = result_opt && result_opt->line_detected;
+    gci.line_target_u =
+      gci.line_target_valid ? static_cast<double>(result_opt->centroid.x) :
+                              0.5 * static_cast<double>(frame_bgr.cols);
+
+    const GroundConeDecision gc_dec = ground_cone_avoidance_.step(gci);
+    if (!ground_cone_shadow_only_) {
+      if (gc_dec.override_control) {
+        linear_speed = gc_dec.speed;
+        yaw_rate = gc_dec.yaw;
+        current_state = TrackState::TRACKING;
+        publish_avoid_cmd = true;
+      } else if (soft_red_active) {
+        // Active GroundConeAvoidance owns non-zone/non-line cones; do not let legacy soft-red
+        // override nominal line following when GroundCone deliberately ignores an outside/far cone.
+        linear_speed = pre_avoid_nominal_speed;
+        yaw_rate = pre_avoid_nominal_yaw;
+        publish_avoid_cmd = false;
+      }
+    }
+
+    if (ground_cone_state_pub_ &&
+        (gc_dec.phase != GroundConePhase::IDLE ||
+         ground_cone_last_logged_phase_ != GroundConePhase::IDLE))
+    {
+      char gbuf[384];
+      std::snprintf(
+        gbuf, sizeof(gbuf),
+        "mode=%s phase=%s side=%d ovr=%d x=%.2f y=%.2f r=%.3f lg=%.2f rg=%.2f "
+        "req=%.2f m=%.2f v=%.2f w=%.2f xrel=%.2f reason=%s",
+        ground_cone_shadow_only_ ? "SHADOW" : "ACTIVE",
+        ground_phase_name(gc_dec.phase), gc_dec.side, gc_dec.override_control ? 1 : 0,
+        gc_dec.cone_x_m, gc_dec.cone_y_m, gc_dec.cone_r_m,
+        gc_dec.left_gap_m, gc_dec.right_gap_m, gc_dec.req_width_m, gc_dec.chosen_margin_m,
+        gc_dec.speed, gc_dec.yaw, gc_dec.rear_rel_x_m, gc_dec.reason);
+      std_msgs::msg::String gc_msg;
+      gc_msg.data = gbuf;
+      ground_cone_state_pub_->publish(gc_msg);
+    }
+
+    const bool phase_changed = (gc_dec.phase != ground_cone_last_logged_phase_);
+    const bool active_heartbeat =
+      (gc_dec.phase != GroundConePhase::IDLE) &&
+      ((now - ground_cone_last_log_time_).seconds() >= 0.40);
+    if (phase_changed || active_heartbeat) {
+      RCLCPP_INFO(
+        this->get_logger(),
+        "[%s] phase=%s side=%d ovr=%d x=%.2fm y=%.2fm lg=%.2fm rg=%.2fm m=%.2fm v=%.2f w=%.2f (%s)",
+        ground_cone_shadow_only_ ? "GroundCone Shadow" : "GroundCone",
+        ground_phase_name(gc_dec.phase), gc_dec.side, gc_dec.override_control ? 1 : 0,
+        gc_dec.cone_x_m, gc_dec.cone_y_m, gc_dec.left_gap_m, gc_dec.right_gap_m,
+        gc_dec.chosen_margin_m, gc_dec.speed, gc_dec.yaw, gc_dec.reason);
+      ground_cone_last_logged_phase_ = gc_dec.phase;
+      ground_cone_last_log_time_ = now;
+    }
+  } else if (enable_ground_cone_avoidance_ &&
+             (yellow_stop_now || tjunction_active_ || ground_zone_or_line_busy))
+  {
+    ground_cone_avoidance_.reset();
+    ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
+  }
+
   // ============================================================
   // 最终安全锁：黄色停车拥有最高优先级，任何后续控制都不能覆盖
   // ============================================================
@@ -1944,6 +2219,90 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   // 反向脉冲期间由 20 ms 定时器独占输出；图像回调不得用普通停车零速覆盖它。
   if (!reverse_brake_active_) {
     publish_cmd_vel(linear_speed, yaw_rate, publish_stop_cmd, publish_avoid_cmd);
+  }
+
+  if (odom_received_ &&
+      (enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_))
+  {
+    const bool det_right_now = det_right_pulse_active_ && (now <= det_right_pulse_until_);
+    if (!det_right_now) {
+      det_right_pulse_active_ = false;
+    }
+
+    ForkMapInput mm_in;
+    mm_in.total_dist_m = odom_total_dist_m_;
+    mm_in.unwrapped_yaw_rad = odom_unwrapped_yaw_rad_;
+    mm_in.linear_speed_mps = odom_linear_speed_;
+    mm_in.angular_z_rps = odom_angular_z_;
+    mm_in.det_right_active = det_right_now;
+    mm_in.red_avoid_active = publish_avoid_cmd && !tjunction_active_;
+    mm_in.line_lost = (current_state == TrackState::LOST);
+    mm_in.t_merge_triggered = tjunction_triggered_this_tick || tjunction_active_;
+    mm_in.t_merge_completed = tjunction_completed_this_tick;
+
+    const auto & snap = fork_map_memory_.update(mm_in);
+
+    if (enable_fork_map_memory_tmerge_arm_ && enable_tjunction_merge_ &&
+        snap.arm_tmerge && !tjunction_armed_ && !tjunction_active_ && !tjunction_done_)
+    {
+      tjunction_armed_ = true;
+      tjunction_armed_yellow_count_ = yellow_line_detection_count_;
+      tjunction_last_det_time_ = now;
+      // Anchor at Branch-2 classification start minus observed decision span so post_dist gate tracks smoothly.
+      tjunction_arm_dist_m_ = std::max(0.0, odom_total_dist_m_ - std::max(0.45, snap.window_dist_m));
+      tjunction_narrow_frames_ = 0;
+      tjunction_wall_confirm_ = 0;
+      RCLCPP_INFO(
+        this->get_logger(),
+        "[MapMem Arm] Opt-in T-merge armed from ForkMapMemory: seg=%s branch=%s s=%.2fm dyaw=%.1f mono=%.2f (yellow=%d).",
+        segment_name(snap.segment), branch_name(snap.branch),
+        snap.calibrated_lap_dist_m, snap.window_net_dyaw_deg, snap.window_monotonicity,
+        yellow_line_detection_count_);
+    }
+
+    if (enable_fork_map_memory_shadow_) {
+      if (fork_map_state_pub_) {
+        char buf[384];
+        std::snprintf(
+          buf, sizeof(buf),
+          "lap=%d seg=%s branch=%s s=%.2f dyaw=%.1f mono=%.2f curv=%.2f avoid=%.2f "
+          "arm=%d next=%s(%.2f) slow=%.2f fin=%.2f hint=%d bias=%d y=%d",
+          snap.lap_index, segment_name(snap.segment), branch_name(snap.branch),
+          snap.calibrated_lap_dist_m, snap.window_net_dyaw_deg, snap.window_monotonicity,
+          snap.window_curvature_inv_m, snap.window_avoid_ratio,
+          snap.arm_tmerge ? 1 : 0, snap.next_landmark_name, snap.dist_to_next_landmark_m,
+          snap.pre_slowdown_target_speed_ratio, snap.finish_zone_likelihood,
+          snap.lost_line_recovery_hint_dir, snap.red_avoid_curve_bias_dir,
+          yellow_line_detection_count_);
+        std_msgs::msg::String state_msg;
+        state_msg.data = buf;
+        fork_map_state_pub_->publish(state_msg);
+      }
+
+      const bool state_changed =
+        (snap.segment != fork_map_last_logged_segment_) ||
+        (snap.branch != fork_map_last_logged_branch_) ||
+        (snap.arm_tmerge != fork_map_last_arm_);
+      const bool dist_heartbeat =
+        (fork_map_last_log_dist_m_ < 0.0) ||
+        ((snap.calibrated_lap_dist_m - fork_map_last_log_dist_m_) >= 1.0);
+      if (state_changed || dist_heartbeat) {
+        RCLCPP_INFO(
+          this->get_logger(),
+          "[MapMem Shadow] lap=%d seg=%s branch=%s s=%.2fm dyaw=%.1f mono=%.2f arm=%d "
+          "next=%s(%.2fm) slow=%.2f fin=%.2f hint=%d bias=%d (real_arm=%d y=%d)",
+          snap.lap_index, segment_name(snap.segment), branch_name(snap.branch),
+          snap.calibrated_lap_dist_m, snap.window_net_dyaw_deg, snap.window_monotonicity,
+          snap.arm_tmerge ? 1 : 0, snap.next_landmark_name, snap.dist_to_next_landmark_m,
+          snap.pre_slowdown_target_speed_ratio, snap.finish_zone_likelihood,
+          snap.lost_line_recovery_hint_dir, snap.red_avoid_curve_bias_dir,
+          tjunction_armed_ ? 1 : 0, yellow_line_detection_count_);
+        fork_map_last_logged_segment_ = snap.segment;
+        fork_map_last_logged_branch_ = snap.branch;
+        fork_map_last_arm_ = snap.arm_tmerge;
+        fork_map_last_log_dist_m_ = snap.calibrated_lap_dist_m;
+      }
+    }
   }
 
   if (current_state != last_state_ ||
@@ -3253,6 +3612,91 @@ bool LineFollowerNode::detect_red(
   g_red_avoid.bbox_img = cv::Rect(box.x, box.y + roi_top, box.width, box.height);
   g_red_avoid.center_img = red_centroid_img;
   g_red_avoid.bottom_img = red_bottom_img;
+  g_red_avoid.cone_base_left_u = static_cast<double>(box.x);
+  g_red_avoid.cone_base_right_u = static_cast<double>(box.x + box.width);
+  if (box.height >= 4) {
+    int bl = roi_w, br = -1;
+    const int by0 = std::max(box.y, box.y + box.height - 4);
+    const int by1 = std::min(roi_h, box.y + box.height);
+    for (int y = by0; y < by1; ++y) {
+      const uint8_t * rrow = mask_raw.ptr<uint8_t>(y);
+      for (int x = box.x; x < box.x + box.width; ++x) {
+        if (rrow[x] > 0) {
+          bl = std::min(bl, x);
+          br = std::max(br, x);
+        }
+      }
+    }
+    if (br > bl) {
+      g_red_avoid.cone_base_left_u = static_cast<double>(bl);
+      g_red_avoid.cone_base_right_u = static_cast<double>(br);
+    }
+  }
+
+  // Extract contiguous white-lane edges at cone base row for ground homography projection,
+  // bridging solely across the cone footprint so white background walls outside the black tape are excluded.
+  if (!result.road_mask.empty()) {
+    const int road_h = std::max(1, result.road_mask.rows);
+    const int base_y = box.y + box.height - ext_h;
+    const int oy1 = std::clamp(base_y, 12, road_h);
+    const int oy0 = std::clamp(oy1 - 20, 0, oy1 - 1);
+    const cv::Mat oband = result.road_mask(cv::Rect(0, oy0, roi_w, oy1 - oy0));
+    const int min_px = std::max(1, static_cast<int>(static_cast<double>(oband.rows) * 0.25));
+    std::vector<uint8_t> passable(static_cast<std::size_t>(roi_w), 0U);
+    for (int x = 0; x < roi_w; ++x) {
+      if (cv::countNonZero(oband.col(x)) >= min_px) {
+        passable[static_cast<std::size_t>(x)] = 1U;
+      }
+    }
+    const int cx0 = std::clamp(box.x - 4, 0, roi_w);
+    const int cx1 = std::clamp(box.x + box.width + 4, cx0, roi_w);
+    bool left_white_adj = false;
+    bool right_white_adj = false;
+    for (int x = std::max(0, cx0 - 45); x < cx0; ++x) {
+      if (passable[static_cast<std::size_t>(x)] != 0U) { left_white_adj = true; break; }
+    }
+    for (int x = cx1; x < std::min(roi_w, cx1 + 45); ++x) {
+      if (passable[static_cast<std::size_t>(x)] != 0U) { right_white_adj = true; break; }
+    }
+    if (left_white_adj || right_white_adj) {
+      for (int x = cx0; x < cx1; ++x) {
+        passable[static_cast<std::size_t>(x)] = 1U;
+      }
+    }
+
+    int best_l = -1, best_r = -1;
+    double best_score = 1e9;
+    int run_l = -1;
+    const double target_cx = line_centroid_roi.x;
+    for (int x = 0; x <= roi_w; ++x) {
+      const bool ok = (x < roi_w) && (passable[static_cast<std::size_t>(x)] != 0U);
+      if (ok && run_l < 0) {
+        run_l = x;
+      } else if (!ok && run_l >= 0) {
+        const int run_r = x - 1;
+        if (run_r - run_l >= 18) {
+          const double dist =
+            (target_cx >= run_l && target_cx <= run_r) ? 0.0 :
+            std::min(std::abs(target_cx - run_l), std::abs(target_cx - run_r));
+          if (dist < best_score - 1.0 ||
+              (std::abs(dist - best_score) < 1.0 && (run_r - run_l) > (best_r - best_l)))
+          {
+            best_score = dist;
+            best_l = run_l;
+            best_r = run_r;
+          }
+        }
+        run_l = -1;
+      }
+    }
+    if (best_l >= 0 && (best_r - best_l) >= 35) {
+      g_red_avoid.road_edges_valid = true;
+      g_red_avoid.road_left_u = static_cast<double>(best_l);
+      g_red_avoid.road_right_u = static_cast<double>(best_r);
+      g_red_avoid.road_left_bounded = (best_l > 6);
+      g_red_avoid.road_right_bounded = (best_r < roi_w - 7);
+    }
+  }
   g_red_avoid.aspect_ratio = aspect_ratio;
   g_red_avoid.contour_area_ratio = contour_area_ratio;
   g_red_avoid.bottom_ratio = chosen.bottom_ratio;

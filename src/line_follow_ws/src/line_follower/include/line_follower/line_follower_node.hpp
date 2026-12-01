@@ -14,6 +14,9 @@
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
 
+#include "line_follower/fork_map_memory.hpp"
+#include "line_follower/ground_cone_avoidance.hpp"
+
 namespace line_follower
 {
 
@@ -176,7 +179,13 @@ private:
   bool reverse_brake_active_{false};
   bool odom_received_{false};
   double odom_linear_speed_{0.0};
+  double odom_angular_z_{0.0};
   double odom_total_dist_m_{0.0};
+  double odom_x_m_{0.0};
+  double odom_y_m_{0.0};
+  bool odom_yaw_initialized_{false};
+  double odom_prev_raw_yaw_{0.0};
+  double odom_unwrapped_yaw_rad_{0.0};
   rclcpp::Time odom_receive_time_;
   rclcpp::Time reverse_brake_start_time_;
 
@@ -253,6 +262,8 @@ private:
   bool red_turning_{false};
   double red_turn_yaw_cmd_{0.0};
   rclcpp::Time red_turn_end_time_;
+  bool enable_red_predictive_speed_{false};
+  double red_predictive_max_lat_accel_{0.42};
 
   // ============================================================
   // T-junction merge (fork map inner shortcut -> main road)
@@ -284,6 +295,31 @@ private:
   int tjunction_narrow_frames_{0};
   int tjunction_wall_confirm_{0};
   int tjunction_armed_yellow_count_{-1};
+
+  // ============================================================
+  // Fork map memory (shadow verification / optional opt-in arming)
+  // ============================================================
+  bool enable_fork_map_memory_shadow_{false};
+  bool enable_fork_map_memory_tmerge_arm_{false};
+  std::string fork_map_state_topic_{"/fork_map_memory/state"};
+  ForkMapMemory fork_map_memory_{};
+  ForkSegment fork_map_last_logged_segment_{ForkSegment::UNKNOWN};
+  ForkBranch fork_map_last_logged_branch_{ForkBranch::UNKNOWN};
+  bool fork_map_last_arm_{false};
+  double fork_map_last_log_dist_m_{-1.0};
+  bool det_right_pulse_active_{false};
+  rclcpp::Time det_right_pulse_until_;
+
+  // ============================================================
+  // Ground-plane homography swept-clearance red cone avoidance
+  // ============================================================
+  bool enable_ground_cone_avoidance_{false};
+  bool ground_cone_shadow_only_{true};
+  std::string ground_cone_calibration_file_;
+  std::string ground_cone_state_topic_{"/ground_cone_avoidance/state"};
+  GroundConeAvoidance ground_cone_avoidance_{};
+  GroundConePhase ground_cone_last_logged_phase_{GroundConePhase::IDLE};
+  rclcpp::Time ground_cone_last_log_time_;
 
   bool last_red_overlay_valid_{false};
   cv::Point2d last_red_center_img_{0.0, 0.0};
@@ -332,6 +368,8 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr avoid_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr stop_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr fork_map_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr ground_cone_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr centroid_pub_;
 
   image_transport::Subscriber image_sub_;

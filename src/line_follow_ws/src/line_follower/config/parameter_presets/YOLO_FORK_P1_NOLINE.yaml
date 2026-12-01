@@ -64,6 +64,13 @@ line_follower_node:
     enable_curve_preview_steering: true
     curve_preview_max_far_weight: 0.30
     curve_preview_yaw_slew_rate: 8.5
+    enable_post_yellow_curve_profile: true
+    post_yellow_curve_start_count: 3
+    post_yellow_curve_kp: 3.45
+    post_yellow_sharp_curve_threshold: 0.26
+    post_yellow_sharp_curve_speed: 0.10
+    post_yellow_base_far_weight: 0.24
+    post_yellow_max_far_weight: 0.48
 
     enable_red_filter: true
     red_h_low_1: 0
