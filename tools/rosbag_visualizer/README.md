@@ -1,6 +1,72 @@
-# ROS 2 Bag 视觉分析
+# AIC Debug Studio / ROS 2 Bag 视觉分析
 
 在开发电脑上读取既有录包，离线重建比赛 C++ 的视觉处理。默认视频以巡线叠加图为主，右侧保留 Near/Far 采样带和黄线 Mask。工具直接读取 Bag 文件，在进程内反序列化消息，无需启动 ROS 节点、播放 Bag 或连接小车。视觉步骤和参数对应见 [SOURCE_MAP.md](SOURCE_MAP.md)。
+
+## AIC Debug Studio（交互式离线工作台）
+
+`tools/rosbag_visualizer/` 现在同时提供原来的 CLI/MP4 工具与完整的 **AIC Debug Studio** Web 工作台。工作台在开发电脑离线运行，不需要 ROS：直接读取 SQLite3、MCAP、分片录包、zstd（message/file 压缩）以及随包 `metadata.yaml` / `run_meta.json` / 参数 YAML。
+
+### 一键启动
+
+macOS / Linux / WSL：
+
+```bash
+bash tools/rosbag_visualizer/start_debug_studio.sh
+# 打开 http://127.0.0.1:8765
+```
+
+Windows PowerShell：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/rosbag_visualizer/start_debug_studio.ps1
+```
+
+首次启动会自动创建 `.venv`、安装 `requirements-studio.txt`、构建 `web/dist`，并在 `sample_data/` 不存在时生成 3 份明确标记为 **SYNTHETIC** 的示例录包（环岛基线、环岛异常实验、岔路基线）。也可以手动导入任意录包目录。
+
+### 从小车取数据
+
+打开顶部的 **车端录包**，按录包名称或赛道筛选。列表按录制结束时间排序，显示大小和运行参数是否可用。
+
+- **快速分析**适用于 SQLite3 录包，传输里程计、控制指令、检测结果、日志等非图像话题。导入后可以直接打开运动曲线，再在分析工具中切换状态、轨迹、数字识别或参数。
+- **拉取完整包**包含相机画面，完成后可以打开回放。传输与分析进度会保留在车端录包页，其他页面仍可使用。已下载的副本会保存在工作台缓存的 `car_bags/` 下。
+- 随包参数优先使用录包保存的文件。补取车端 YAML 时会核对本次录制的 SHA-256。
+
+默认连接 `sunrise@172.20.10.3`，读取 `/home/sunrise/aic_car_v2_20261126/recorded_bags`。工作台沿用电脑的 SSH 密钥和已信任的主机记录。小车换地址或工作区时，可以用 `AIC_STUDIO_CAR_HOST` 和 `AIC_STUDIO_CAR_BAGS` 环境变量覆盖设置。
+
+### 工作台功能
+
+- 首页：车载画面、当前车况、关键事件和统一时间轴。点选事件会暂停并定位到对应时刻，展开依据后可打开相关分析。顶部可切换录包或导入新录包。
+- 分析工具：在顶部按需打开视觉处理、运动控制、数字识别、红障避让、行驶状态、行驶轨迹、录包对比与数据参数。切回回放时保留当前时刻。
+- 统一回放：播放/暂停、逐帧前进/后退、0.25×–4× 倍速、拖动进度、局部循环；视觉、图表、轨迹和事件同步；显示 header 时间、Bag 记录时间、同步偏差与消息年龄。
+- Vision：原图、离线重建叠加、ROI、高斯、HSV、白路/黄线/红障 Mask、轮廓、Near/Far、目标点和 12 格全流程；单画面/双画面/多格/放大。
+- Motion：指令与实际线/角速度、加速度、侧向加速度、航向、累计转向、里程、曲率、巡线误差、各模块速度指令；点击曲线跳转。
+- YOLO：`ai_msgs/PerceptionTargets` 后 NMS 检测框、数字类别、置信度、中心/尺寸、多帧关联、离线共识、控制器 `[digit turn]/[digit skip]` 决策；明确区分检测结果与 C++ 控制器决策，NMS 前候选/内部投票标记不可用。
+- Avoidance：红障 Mask、轮廓底部接触点、道路边界/可通行宽度、方向锁存、风险、排斥力估计与避让段；没有地面标定时不提供米制安全余量/碰撞概率。
+- State：巡线/黄线/反向制动/数字转向/红障/T 区/END/MUX 事件时间轴；黄线制动时长、滑行距离、最低速度；END 黑条覆盖率、蓝色比例、白字连通块、笔画跳变、确认帧数（有日志时）。
+- Trajectory：Odom XY 轨迹、当前位置/航向/里程/事件位置，任意区间净航向、累计绝对转向、距离、平均/峰值曲率、持续时间；急弯/缓弯自动分割。
+- Compare：Baseline vs Experiment 指标表、YAML 参数 Diff、Git/模型信息、按时间/里程/进度/关键事件对齐的双画面同步回放。
+- 异常诊断：可配置 `studio/rules.yaml`；丢线、转向摆动、疑似压线、疑似撞锥、制动异常、数字决策、MUX 频繁切换、T 区漏触发、END 漏识别、相机掉帧/Odom 异常；每条含时间、持续、证据、来源和跳转；**疑似撞锥为风险推断，不是实际碰撞次数**。
+
+### 命令行
+
+```bash
+# 构建缓存（可选；Web 导入会自动做同样的事）
+.venv/bin/python -m studio import /path/to/bags --cache tools/rosbag_visualizer/.cache
+
+# 列出缓存
+.venv/bin/python -m studio list
+
+# 启动服务（等价于一键脚本）
+.venv/bin/python -m studio serve --host 127.0.0.1 --port 8765
+```
+
+### 数据来源
+
+所有话题/指标都带来源标签：`recorded`（实车记录）、`reconstructed`（离线重建）、`inferred`（分析推断）、`unavailable`（缺失）。例如真实录包没有 `/hobot_dnn_detection` 时 YOLO 模块显示不可用；红障碰撞风险、压线、END 趋势等都单独标记推断。详细口径见 [`DEBUG_STUDIO_HANDOFF.md`](../../DEBUG_STUDIO_HANDOFF.md) 与 [`TELEMETRY_EXTENSION.md`](TELEMETRY_EXTENSION.md)。
+
+---
+
+
 
 ## 环境
 

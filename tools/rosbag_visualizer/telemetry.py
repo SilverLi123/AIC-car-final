@@ -152,13 +152,16 @@ def braking(db, trigger_ns, max_gap=.20, dwell=.20, stop_speed=.02,
                                 else "no_sustained_stop_in_window"))
 
 
-_YELLOW_COUNT = re.compile(r"New yellow line detected! Count: (\d+)/(\d+)")
+_YELLOW_COUNT = re.compile(
+    r"(?:New\s+)?yellow line detected[!:,]?\s*(?:Count|count)\s*[:=]?\s*(\d+)(?:\s*/\s*(\d+))?",
+    re.IGNORECASE,
+)
 
 
 def log_event(text):
     count = _YELLOW_COUNT.search(text)
     if count:
-        return "yellow_trigger", int(count[1]), int(count[2]), text
+        return "yellow_trigger", int(count[1]), int(count[2]) if count[2] else None, text
     for prefix, kind in (
         ("Final yellow line detected.", "yellow_permanent"),
         ("Yellow line stop duration ended.", "yellow_resume"),
@@ -174,12 +177,21 @@ def log_event(text):
 
 
 class YellowLatch:
-    """Image-based candidate events, relative to the beginning of each replay segment."""
+    """Image-based candidate events, relative to the beginning of each replay segment.
+
+    Two historical parking policies are supported:
+    * ``enable_visual_finish_stop: true`` (current): yellow count is only an
+      event counter; permanent stop is decided by the two-layer visual END
+      detector, never by a fixed yellow count.
+    * ``enable_visual_finish_stop: false`` (legacy): the recorded
+      ``yellow_permanent_count`` acts as a permanent-stop latch.
+    """
 
     def __init__(self, params):
         self.limit = params["yellow_permanent_count"]
         self.clear_frames = params["yellow_clear_frames"]
         self.duration = params["yellow_stop_duration"]
+        self.legacy_count_stop = not bool(params.get("enable_visual_finish_stop", True))
         self.reset()
 
     def reset(self):
@@ -208,7 +220,8 @@ class YellowLatch:
             if not self.latched:
                 self.latched = True
                 self.count += 1
-                self.final |= self.count >= self.limit
+                if self.legacy_count_stop:
+                    self.final |= self.count >= self.limit
                 self.last_trigger = ns
                 events.append(("yellow_pixel_trigger", self.count, self.limit))
                 if self.final:
