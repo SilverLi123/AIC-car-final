@@ -287,11 +287,14 @@ private:
   double tjunction_max_arm_dist_{0.0};
   int tjunction_confirm_frames_{1};
   bool tjunction_adaptive_handoff_{false};
+  double tjunction_approach_speed_cap_{0.0};
 
   bool tjunction_armed_{false};
   bool tjunction_active_{false};
   bool tjunction_done_{false};
   double tjunction_arm_dist_m_{0.0};
+  bool tjunction_start_yaw_valid_{false};
+  double tjunction_start_yaw_rad_{0.0};
   rclcpp::Time tjunction_last_det_time_;
   rclcpp::Time tjunction_start_time_;
   int tjunction_narrow_frames_{0};

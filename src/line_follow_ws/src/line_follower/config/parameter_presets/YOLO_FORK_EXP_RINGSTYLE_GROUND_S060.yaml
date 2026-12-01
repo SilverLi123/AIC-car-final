@@ -40,9 +40,9 @@ line_follower_node:
     yellow_clear_frames: 10
     enable_reverse_brake: true
     odom_topic: /odom
-    reverse_speed: -0.34
-    reverse_max_duration: 0.28
-    reverse_cutoff_speed: 0.22
+    reverse_speed: -0.52
+    reverse_max_duration: 0.40
+    reverse_cutoff_speed: 0.14
     reverse_abort_speed: 0.03
     reverse_odom_timeout: 0.2
     base_far_weight: 0.36
@@ -58,6 +58,13 @@ line_follower_node:
     enable_curve_preview_steering: true
     curve_preview_max_far_weight: 0.62
     curve_preview_yaw_slew_rate: 7.2
+    enable_post_yellow_curve_profile: true
+    post_yellow_curve_start_count: 3
+    post_yellow_curve_kp: 4.65
+    post_yellow_sharp_curve_threshold: 0.12
+    post_yellow_sharp_curve_speed: 0.23
+    post_yellow_base_far_weight: 0.44
+    post_yellow_max_far_weight: 0.65
     enable_red_filter: true
     red_h_low_1: 0
     red_h_high_1: 10
@@ -91,7 +98,7 @@ line_follower_node:
     red_zone_min_width_ratio: 0.1
     red_zone_min_pixels: 120
     red_zone_near_ratio: 0.19
-    red_zone_soft_yaw: 0.25
+    red_zone_soft_yaw: 0.16
     red_latch_clear_frames: 7
     red_soft_speed: 0.48
     red_min_forward_speed: 0.26
@@ -99,7 +106,7 @@ line_follower_node:
     red_predictive_max_lat_accel: 0.42
     red_enable_intrusion_scaling: true
     red_cone_clear_margin: 0.09
-    red_zone_clear_margin: 0.15
+    red_zone_clear_margin: 0.11
     red_intrusion_full_ratio: 0.30
     red_zone_return_yaw_limit: 0.48
     red_cone_return_yaw_limit: 0.78
@@ -108,14 +115,14 @@ line_follower_node:
     red_avoid_yaw_slew_rate: 5.8
     red_avoid_release_hold_sec: 0.15
     red_roi_top_ratio: 0.38
-    red_avoid_max_yaw_rate: 1.50
+    red_avoid_max_yaw_rate: 2.15
     enable_ground_cone_avoidance: true
     ground_cone_shadow_only: false
     ground_cone_calibration_file: "config/precision_parking/ground_checked_20261030.json"
     ground_cone_vehicle_half_width: 0.095
     ground_cone_front_overhang: 0.155
     ground_cone_rear_overhang: 0.120
-    ground_cone_safety_margin: 0.015
+    ground_cone_safety_margin: 0.020
     ground_cone_rear_clear_margin: 0.020
     ground_cone_max_lat_accel: 0.38
     ground_cone_recovery_sec: 0.25
@@ -135,22 +142,24 @@ line_follower_node:
     finish_confirm_frames: 2
     tjunction_merge_direction: -1
     tjunction_arm_yellow_count: 2
-    tjunction_min_arm_dist: 0.90
-    tjunction_max_arm_dist: 1.65
+    tjunction_min_arm_dist: 0.72
+    tjunction_max_arm_dist: 1.85
     tjunction_confirm_frames: 2
     tjunction_adaptive_handoff: true
+    tjunction_approach_speed_cap: 0.36
     tjunction_min_arm_time: 2.2
     tjunction_min_narrow_frames: 1
-    tjunction_min_full_rows: 140
+    tjunction_min_full_rows: 110
     tjunction_merge_speed: 0.31
-    tjunction_merge_yaw: 2.00
-    tjunction_min_duration: 0.85
+    tjunction_merge_yaw: 1.90
+    tjunction_min_duration: 0.80
     tjunction_max_duration: 2.0
-    tjunction_top_dark_min: 0.9
-    tjunction_upper_road_max: 0.60
-    tjunction_exit_upper_road_min: 0.42
+    tjunction_top_dark_min: 0.78
+    tjunction_upper_road_max: 0.56
+    tjunction_exit_upper_road_min: 0.46
     enable_fork_map_memory_shadow: true
-    enable_fork_map_memory_tmerge_arm: false
+    enable_fork_map_memory_tmerge_arm: true
+    digit_approach_speed_cap: 0.44
 detection_turn_controller:
   ros__parameters:
     detection_topic: hobot_dnn_detection
@@ -171,18 +180,30 @@ detection_turn_controller:
     dual_track_hold_time: 0.24
     border_margin_x: 0.14
     border_early_margin: 0.04
-    min_winner_share: 0.5
+    min_winner_share: 0.58
     min_winner_count: 3
     min_winner_conf: 0.55
     min_normal_dy_travel: 0.02
     min_border_obs: 3
     min_turn_x_diff: 0.06
-    min_track_y: 0.60
+    min_track_y: 0.54
     obs_window_size: 5
     zone_gold_cy: 0.71
     trigger_y_offset: -0.02
     enable_digit_centering: true
     use_image_center_ref: true
+    enable_inlane_centering: true
+    pair_early_margin: 0.07
+    inlane_yaw_gain: 2.30
+    inlane_max_yaw_rate: 0.58
+    inlane_turn_linear: 0.34
+    inlane_turn_duration: 0.68
+    inlane_rollover_hold: 0.20
+    inlane_edge_guard: 0.14
+    inlane_min_sec_after_yellow: 1.45
+    fork_split_max_sec_after_yellow: 1.45
+    fork_right_min_yaw: 0.92
+    digit_slowdown_min_y: 0.44
     require_start_signal: true
     line_centroid_topic: line_follower/centroid
     centroid_timeout: 0.5

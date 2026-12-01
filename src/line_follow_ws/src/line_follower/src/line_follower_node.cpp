@@ -360,6 +360,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("tjunction_max_arm_dist", 0.0);
   this->declare_parameter("tjunction_confirm_frames", 1);
   this->declare_parameter("tjunction_adaptive_handoff", false);
+  this->declare_parameter("tjunction_approach_speed_cap", 0.0);
 
   // 岔路轻量地图记忆（默认关闭；先以 Shadow 观测模式验证，不改动控制权）
   this->declare_parameter("enable_fork_map_memory_shadow", false);
@@ -578,6 +579,8 @@ void LineFollowerNode::declare_parameters()
   tjunction_confirm_frames_ = std::max<int>(
     1, static_cast<int>(this->get_parameter("tjunction_confirm_frames").as_int()));
   tjunction_adaptive_handoff_ = this->get_parameter("tjunction_adaptive_handoff").as_bool();
+  tjunction_approach_speed_cap_ = std::max(
+    0.0, this->get_parameter("tjunction_approach_speed_cap").as_double());
 
   enable_fork_map_memory_shadow_ =
     this->get_parameter("enable_fork_map_memory_shadow").as_bool();
@@ -765,6 +768,8 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     tjunction_done_ = false;
     tjunction_narrow_frames_ = 0;
     tjunction_wall_confirm_ = 0;
+    tjunction_start_yaw_valid_ = false;
+    tjunction_start_yaw_rad_ = 0.0;
     post_yellow_curve_logged_ = false;
     fork_map_memory_.reset_lap(odom_total_dist_m_, odom_unwrapped_yaw_rad_, true);
     fork_map_last_logged_segment_ = ForkSegment::START_CORRIDOR;
@@ -1512,9 +1517,14 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         prev_err_valid_ = true;
       }
 
+      const bool map_mem_finish_bend =
+        (enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_) &&
+        odom_received_ &&
+        (fork_map_memory_.snapshot().finish_zone_likelihood >= 0.25 ||
+         fork_map_memory_.snapshot().segment == ForkSegment::FINISH_APPROACH);
       const bool post_y_curve_active =
         enable_post_yellow_curve_profile_ &&
-        yellow_line_detection_count_ >= post_yellow_curve_start_count_;
+        (yellow_line_detection_count_ >= post_yellow_curve_start_count_ || map_mem_finish_bend);
       if (post_y_curve_active && !post_yellow_curve_logged_) {
         post_yellow_curve_logged_ = true;
         RCLCPP_INFO(
@@ -1536,6 +1546,11 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         1.0 - speed_gain_damping_ * std::min(1.0, composite_err);
       double speed_cmd =
         clamp(target_speed_ * speed_scale, min_speed_, max_speed_);
+      if (post_y_curve_active) {
+        const double post_y_cruise_cap =
+          std::max(post_yellow_sharp_curve_speed_ + 0.19, 0.42);
+        speed_cmd = std::min(speed_cmd, post_y_cruise_cap);
+      }
 
       // 连续弯辅助只改变“特殊路段”的速度上限。
       // 普通弯仍保持原来的 70/30 目标点和 PD 控制。
@@ -1694,25 +1709,31 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       const double elapsed = (now - tjunction_start_time_).seconds();
       const double toward_branch_error =
         (tjunction_merge_direction_ < 0) ? result_opt->error : -result_opt->error;
+      const double turned_deg = tjunction_start_yaw_valid_ ?
+        ((odom_unwrapped_yaw_rad_ - tjunction_start_yaw_rad_) * 57.29577951308232 *
+         static_cast<double>(tjunction_merge_direction_)) :
+        0.0;
       const bool lane_centered_exit =
         tjunction_adaptive_handoff_ &&
-        elapsed >= 0.85 &&
+        (tjunction_start_yaw_valid_ ? (turned_deg >= 36.0) : (elapsed >= 0.78)) &&
         bot_upper_road >= 0.30 &&
         result_opt->line_detected &&
         result_opt->narrow_lane_visible &&
         toward_branch_error <= 0.03;
-      const bool same_dir_red =
-        (soft_red_yaw_bias * static_cast<double>(tjunction_merge_direction_)) >= 0.0;
-      const bool red_handoff_exit =
-        tjunction_adaptive_handoff_ &&
-        soft_red_active &&
-        ((same_dir_red && elapsed >= 0.80 && bot_upper_road >= 0.28) ||
-         (elapsed >= tjunction_min_duration_ && bot_upper_road >= 0.34));
+      const bool yaw_cap_exit =
+        tjunction_start_yaw_valid_ && (turned_deg >= 54.0);
+      const bool primary_aligned_exit = tjunction_start_yaw_valid_ ?
+        (turned_deg >= 43.0 && bot_upper_road >= tjunction_exit_upper_road_min_) :
+        (elapsed >= tjunction_min_duration_ && bot_upper_road >= tjunction_exit_upper_road_min_);
       const bool visual_aligned =
-        (elapsed >= tjunction_min_duration_ && bot_upper_road >= tjunction_exit_upper_road_min_) ||
-        lane_centered_exit ||
-        red_handoff_exit;
+        primary_aligned_exit || lane_centered_exit || yaw_cap_exit;
       const bool timed_out = elapsed >= tjunction_max_duration_;
+
+      // Clear any mid-turn legacy red latch every tick during T-merge so side-swept red obstacles cannot poison handoff.
+      red_committed_dir_ = 0;
+      red_left_votes_ = 0;
+      red_right_votes_ = 0;
+      red_clear_frames_ = 0;
 
       if (visual_aligned || timed_out) {
         tjunction_active_ = false;
@@ -1720,28 +1741,25 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         tjunction_done_ = true;
         tjunction_completed_this_tick = true;
         tjunction_wall_confirm_ = 0;
-        if (!red_handoff_exit) {
-          red_committed_dir_ = 0;
-          red_left_votes_ = 0;
-          red_right_votes_ = 0;
-          red_clear_frames_ = 0;
-        }
+        ground_cone_avoidance_.reset();
+        ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
         RCLCPP_INFO(
           this->get_logger(),
-          "[T-merge] Completed in %.2fs (bot_upper_road=%.2f, red_handoff=%d, lane_center=%d). Handing back to closed-loop.",
-          elapsed, bot_upper_road, red_handoff_exit ? 1 : 0, lane_centered_exit ? 1 : 0);
+          "[T-merge] Completed in %.2fs (dyaw=%.1fdeg, bot_upper_road=%.2f, yaw_cap=%d, lane_center=%d). Handing back to closed-loop.",
+          elapsed, turned_deg, bot_upper_road, yaw_cap_exit ? 1 : 0, lane_centered_exit ? 1 : 0);
       } else {
-        if (!tjunction_adaptive_handoff_ || elapsed < 0.55 || bot_upper_road < 0.20) {
-          red_committed_dir_ = 0;
-          red_left_votes_ = 0;
-          red_right_votes_ = 0;
-          red_clear_frames_ = 0;
-        }
         double yaw_scale = 1.0;
-        if (tjunction_adaptive_handoff_ && elapsed >= 0.65 && bot_upper_road >= 0.22) {
-          const double span = std::max(0.08, tjunction_exit_upper_road_min_ - 0.22);
-          const double align_t = clamp((bot_upper_road - 0.22) / span, 0.0, 1.0);
-          yaw_scale = 1.0 - 0.45 * align_t;
+        if (tjunction_adaptive_handoff_) {
+          if (tjunction_start_yaw_valid_) {
+            if (turned_deg >= 25.0) {
+              const double align_t = clamp((turned_deg - 25.0) / 18.0, 0.0, 1.0);
+              yaw_scale = 1.0 - 0.60 * align_t;
+            }
+          } else if (elapsed >= 0.70 && bot_upper_road >= 0.30) {
+            const double span = std::max(0.08, tjunction_exit_upper_road_min_ - 0.30);
+            const double align_t = clamp((bot_upper_road - 0.30) / span, 0.0, 1.0);
+            yaw_scale = 1.0 - 0.40 * align_t;
+          }
         }
         linear_speed = tjunction_merge_speed_;
         yaw_rate = clamp(
@@ -1814,10 +1832,17 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         {
           tjunction_suppresses_red = true;
         }
-        // 真实 ┤ 丁字墙特征：底部满宽横贯 + 顶部暗墙封顶 + 前方无直行道路
-        if (full_rows >= tjunction_min_full_rows_ &&
-            bot_top_dark >= tjunction_top_dark_min_ &&
-            bot_upper_road <= tjunction_upper_road_max_)
+        // 真实 ┤ 丁字墙特征：底部满宽横贯 + 顶部暗墙封顶 + 前方无直行道路；
+        // 并增加近墙兜底（墙体压低导致 full_rows 自然收缩，防止绝不漏触发）。
+        const bool standard_twall =
+          (full_rows >= tjunction_min_full_rows_ &&
+           bot_top_dark >= tjunction_top_dark_min_ &&
+           bot_upper_road <= tjunction_upper_road_max_);
+        const bool close_wall_failsafe =
+          (full_rows >= 65 &&
+           bot_top_dark >= 0.92 &&
+           bot_upper_road <= 0.22);
+        if (standard_twall || close_wall_failsafe)
         {
           tjunction_wall_confirm_++;
           // 在确认 T 墙期间禁止右侧红禁行区把车向左推过黑墙！
@@ -1826,6 +1851,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
             tjunction_active_ = true;
             tjunction_triggered_this_tick = true;
             tjunction_start_time_ = now;
+            tjunction_start_yaw_valid_ = odom_received_;
+            tjunction_start_yaw_rad_ = odom_unwrapped_yaw_rad_;
             red_committed_dir_ = 0;
             linear_speed = tjunction_merge_speed_;
             yaw_rate = clamp(
@@ -1883,6 +1910,19 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     {
       linear_speed = digit_approach_speed_cap_;
     }
+
+    const bool tmerge_approach_window =
+      enable_tjunction_merge_ && tjunction_armed_ && !tjunction_done_ &&
+      tjunction_approach_speed_cap_ > 0.0 &&
+      ((odom_received_ &&
+        (odom_total_dist_m_ - tjunction_arm_dist_m_) >= std::max(0.35, tjunction_min_arm_dist_ - 0.30)) ||
+       ((enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_) &&
+        odom_received_ &&
+        fork_map_memory_.snapshot().segment == ForkSegment::INNER_APPROACH_T &&
+        fork_map_memory_.snapshot().pre_slowdown_advisory));
+    if (tmerge_approach_window && linear_speed > tjunction_approach_speed_cap_) {
+      linear_speed = tjunction_approach_speed_cap_;
+    }
   }
 
   bool soft_cone_avoid_applied = false;
@@ -1892,7 +1932,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     enable_ground_cone_avoidance_ && !ground_cone_shadow_only_ &&
     g_red_avoid.valid && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line;
 
-  if (!yellow_stop_now && !tjunction_active_ && soft_red_enabled && !ground_owns_solid_cone) {
+  if (!yellow_stop_now && !tjunction_active_ && !tjunction_completed_this_tick &&
+      soft_red_enabled && !ground_owns_solid_cone)
+  {
     // 若正在确认 T 墙且红障企图往逆行/撞墙侧推，抑制该反向避障
     const bool blocked_by_tmerge =
       tjunction_suppresses_red &&
@@ -2148,7 +2190,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
      (g_red_avoid.is_red_zone || g_red_avoid.is_red_line)) ||
     red_turning_;
   if (enable_ground_cone_avoidance_ && !yellow_stop_now && !tjunction_active_ &&
-      !ground_zone_or_line_busy)
+      !tjunction_completed_this_tick && !ground_zone_or_line_busy)
   {
     GroundConeInput gci;
     gci.now_sec = now.seconds();
@@ -2226,7 +2268,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       ground_cone_last_log_time_ = now;
     }
   } else if (enable_ground_cone_avoidance_ &&
-             (yellow_stop_now || tjunction_active_ || ground_zone_or_line_busy))
+             (yellow_stop_now || tjunction_active_ || tjunction_completed_this_tick ||
+              ground_zone_or_line_busy))
   {
     ground_cone_avoidance_.reset();
     ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
@@ -3157,9 +3200,14 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
   bool local_target_valid = false;
 
   if (near_valid && far_valid) {
+    const bool map_mem_finish_bend =
+      (enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_) &&
+      odom_received_ &&
+      (fork_map_memory_.snapshot().finish_zone_likelihood >= 0.25 ||
+       fork_map_memory_.snapshot().segment == ForkSegment::FINISH_APPROACH);
     const bool post_y_curve_active =
       enable_post_yellow_curve_profile_ &&
-      yellow_line_detection_count_ >= post_yellow_curve_start_count_;
+      (yellow_line_detection_count_ >= post_yellow_curve_start_count_ || map_mem_finish_bend);
     const double base_far_weight = post_y_curve_active ?
       post_yellow_base_far_weight_ :
       clamp(this->get_parameter("base_far_weight").as_double(), 0.0, 0.50);

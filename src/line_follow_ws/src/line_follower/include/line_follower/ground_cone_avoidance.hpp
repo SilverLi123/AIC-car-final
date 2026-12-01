@@ -880,8 +880,18 @@ public:
       chosen_side = preview_side_;
       const bool sharp_curve_entry =
         (std::abs(in.nominal_yaw_rps) >= 0.65) || (std::abs(cone_y) >= 0.22);
-      const double eff_lock_dist =
-        sharp_curve_entry ? std::min(config_.lock_dist_m, 0.28) : config_.lock_dist_m;
+      const double car_w_lock = 2.0 * config_.vehicle_half_width_m;
+      const int curve_in_dir = (in.nominal_yaw_rps >= 0.0) ? 1 : -1;
+      const double curve_outer_gap = (curve_in_dir > 0) ? right_gap : left_gap;
+      const double curve_inner_gap = (curve_in_dir > 0) ? left_gap : right_gap;
+      const bool sharp_outer_cone_clear =
+        !curve_inner_clipped &&
+        std::abs(in.nominal_yaw_rps) >= 0.80 &&
+        curve_outer_gap < car_w_lock &&
+        curve_inner_gap >= car_w_lock;
+      const double eff_lock_dist = sharp_outer_cone_clear ?
+        std::max(config_.lock_dist_m, 0.42) :
+        (sharp_curve_entry ? std::min(config_.lock_dist_m, 0.28) : config_.lock_dist_m);
       const bool defer_clipped_lock =
         curve_inner_clipped && (cone_x > config_.front_overhang_m + 0.22);
       const bool normal_lock =
@@ -966,11 +976,21 @@ public:
     // 8) Delta-yaw residual steering + lateral-accel & squeeze speed law + lane-edge taper.
     const double lat_clear_now = (chosen_side > 0) ? (0.0 - cone_y) : (cone_y - 0.0);
     const double close_safe_lat = config_.vehicle_half_width_m + cone_radius_m_ + 0.025;
+    const int curve_in_dir_ctrl = (in.nominal_yaw_rps >= 0.0) ? 1 : -1;
+    const bool sharp_inner_dodge_locked =
+      (phase_ == GroundConePhase::LOCKED &&
+       chosen_side == curve_in_dir_ctrl &&
+       std::abs(in.nominal_yaw_rps) >= 0.80 &&
+       cone_x < 0.56 &&
+       lat_clear_now < close_safe_lat + 0.04);
     const bool urgent_close_dodge =
-      (phase_ == GroundConePhase::LOCKED && cone_x < 0.45 && lat_clear_now < close_safe_lat);
+      (phase_ == GroundConePhase::LOCKED && cone_x < 0.45 && lat_clear_now < close_safe_lat) ||
+      sharp_inner_dodge_locked;
     const bool sharp_clipped_preview =
       (phase_ == GroundConePhase::PREVIEW && curve_inner_clipped &&
        (std::abs(in.nominal_yaw_rps) >= 0.40 || std::abs(cone_y) >= 0.24));
+    const bool sharp_clipped_preview_urgent =
+      sharp_clipped_preview && std::abs(in.nominal_yaw_rps) >= 0.85 && cone_x <= 0.55;
 
     if (phase_ == GroundConePhase::PREVIEW && !config_.preview_override_control && !sharp_clipped_preview) {
       out.phase = phase_;
@@ -1011,7 +1031,7 @@ public:
         config_.max_pass_speed_mps) :
       0.0;
     if (in.nominal_speed_mps > 0.0) {
-      if (phase_ == GroundConePhase::LOCKED && cone_x < 0.38 && lat_clear_now < close_safe_lat) {
+      if (urgent_close_dodge || sharp_clipped_preview_urgent) {
         speed_cmd = std::min(speed_cmd, config_.min_pass_speed_mps);
       } else if (sharp_clipped_preview) {
         speed_cmd = std::min(speed_cmd, std::min(config_.tight_gap_speed_mps, 0.24));
@@ -1034,10 +1054,10 @@ public:
       eff_max_delta_yaw);
     if (phase_ == GroundConePhase::PREVIEW) {
       if (curve_inner_clipped) {
-        if (std::abs(in.nominal_yaw_rps) >= 0.90 && cone_x <= 0.50) {
-          delta_yaw = (in.nominal_yaw_rps >= 0.0 ? 0.55 : -0.55);
+        if (sharp_clipped_preview_urgent) {
+          delta_yaw = (in.nominal_yaw_rps >= 0.0 ? 1.05 : -1.05);
         } else if (sharp_clipped_preview) {
-          delta_yaw = (in.nominal_yaw_rps >= 0.0 ? 0.35 : -0.35);
+          delta_yaw = (in.nominal_yaw_rps >= 0.0 ? 0.40 : -0.40);
         } else {
           delta_yaw = 0.0;
         }
@@ -1050,9 +1070,9 @@ public:
       (in.line_target_valid && homography_.width > 0) ?
       (in.line_target_u / static_cast<double>(homography_.width) - 0.50) :
       0.0;
-    if (chosen_side > 0 && lane_err > 0.14) {
+    if (delta_yaw > 0.0 && lane_err > 0.14) {
       delta_yaw *= (1.0 - std::clamp((lane_err - 0.14) / 0.12, 0.0, 1.0));
-    } else if (chosen_side < 0 && lane_err < -0.14) {
+    } else if (delta_yaw < 0.0 && lane_err < -0.14) {
       delta_yaw *= (1.0 - std::clamp((-lane_err - 0.14) / 0.12, 0.0, 1.0));
     }
 
@@ -1065,13 +1085,15 @@ public:
     const double yaw_cap =
       (std::abs(lane_err) > 0.24 ||
        urgent_close_dodge ||
+       sharp_clipped_preview_urgent ||
        (sharp_clipped_preview && std::abs(in.nominal_yaw_rps) >= 0.90 && cone_x <= 0.50)) ?
       config_.max_yaw_rate_rps :
       std::min(config_.max_yaw_rate_rps, yaw_lat_cap);
+    const int inward_dir = urgent_close_dodge ? chosen_side : curve_in_dir_ctrl;
     const bool dodging_further_inward =
-      urgent_close_dodge &&
-      ((chosen_side > 0 && raw_yaw > last_cmd_yaw_) ||
-       (chosen_side < 0 && raw_yaw < last_cmd_yaw_));
+      (urgent_close_dodge || sharp_clipped_preview_urgent) &&
+      ((inward_dir > 0 && raw_yaw > last_cmd_yaw_) ||
+       (inward_dir < 0 && raw_yaw < last_cmd_yaw_));
     const double eff_slew_rps2 = dodging_further_inward ?
       std::max(config_.max_yaw_slew_rps2, 12.0) :
       config_.max_yaw_slew_rps2;
