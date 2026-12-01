@@ -99,6 +99,7 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
             PKG_DIR / "include" / "line_follower" / "ring_map_memory.hpp",
             PKG_DIR / "include" / "line_follower" / "finish_stop_controller.hpp",
             PKG_DIR / "include" / "line_follower" / "line_lost_recovery.hpp",
+            PKG_DIR / "include" / "line_follower" / "dynamic_speed_planner.hpp",
             PKG_DIR / "include" / "line_follower" / "ground_cone_avoidance.hpp",
             PKG_DIR / "include" / "line_follower" / "passable_gap_guidance.hpp",
             PKG_DIR / "include" / "line_follower" / "red_lat_accel_limiter.hpp",

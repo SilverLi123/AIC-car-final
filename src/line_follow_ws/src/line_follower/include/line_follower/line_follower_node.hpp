@@ -14,6 +14,7 @@
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
 
+#include "line_follower/dynamic_speed_planner.hpp"
 #include "line_follower/finish_stop_controller.hpp"
 #include "line_follower/fork_map_memory.hpp"
 #include "line_follower/ground_cone_avoidance.hpp"
@@ -355,6 +356,15 @@ private:
   LineLostPhase line_lost_last_logged_phase_{LineLostPhase::TRACKING};
 
   // ============================================================
+  // Global dynamic speed planner (Module #3: opt-in)
+  // ============================================================
+  bool enable_dynamic_speed_planner_{false};
+  std::string speed_planner_state_topic_{"/dynamic_speed_planner/state"};
+  DynamicSpeedPlanner dynamic_speed_planner_{};
+  SpeedLimiterTag speed_planner_last_logged_tag_{SpeedLimiterTag::CRUISE};
+  rclcpp::Time speed_planner_last_log_time_;
+
+  // ============================================================
   // Ground-plane homography swept-clearance red cone avoidance
   // ============================================================
   bool enable_ground_cone_avoidance_{false};
@@ -423,6 +433,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr dual_map_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr finish_stop_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr line_lost_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr speed_planner_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr ground_cone_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr centroid_pub_;
 

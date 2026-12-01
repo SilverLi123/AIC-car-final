@@ -109,6 +109,7 @@ LineFollowerNode::LineFollowerNode()
   last_detection_time_ = this->now();
   yellow_line_detection_time_ = this->now();
   digit_slowdown_time_ = this->now();
+  speed_planner_last_log_time_ = this->now();
   det_turn_pulse_until_ = this->now();
   det_right_pulse_until_ = this->now();
   last_state_ = TrackState::LOST;
@@ -242,6 +243,14 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("smart_lost_max_yaw_deg", 75.0);
   this->declare_parameter("smart_lost_max_time_sec", 2.20);
   this->declare_parameter("smart_lost_state_topic", "/line_lost_recovery/state");
+  this->declare_parameter("enable_dynamic_speed_planner", false);
+  this->declare_parameter("speed_planner_cruise_speed", 0.72);
+  this->declare_parameter("speed_planner_max_lat_accel", 0.42);
+  this->declare_parameter("speed_planner_plan_decel", 1.35);
+  this->declare_parameter("speed_planner_max_accel", 1.25);
+  this->declare_parameter("speed_planner_exit_boost_accel", 1.65);
+  this->declare_parameter("speed_planner_brake_margin_m", 0.12);
+  this->declare_parameter("speed_planner_state_topic", "/dynamic_speed_planner/state");
   this->declare_parameter("enable_reverse_brake", false);
   this->declare_parameter("odom_topic", "/odom");
   this->declare_parameter("reverse_speed", 0.0);
@@ -736,6 +745,11 @@ void LineFollowerNode::declare_parameters()
     0.30, this->get_parameter("smart_lost_max_time_sec").as_double());
   line_lost_recovery_.set_config(llcfg);
 
+  enable_dynamic_speed_planner_ =
+    this->get_parameter("enable_dynamic_speed_planner").as_bool();
+  speed_planner_state_topic_ =
+    this->get_parameter("speed_planner_state_topic").as_string();
+
   line_lost_stop_time_ = this->get_parameter("line_lost_stop_time").as_double();
   speed_gain_damping_ = this->get_parameter("speed_gain_damping").as_double();
   publish_debug_image_ = this->get_parameter("publish_debug_image").as_bool();
@@ -744,6 +758,27 @@ void LineFollowerNode::declare_parameters()
     0.0, this->get_parameter("digit_approach_speed_cap").as_double());
   digit_slowdown_timeout_ = std::max(
     0.05, this->get_parameter("digit_slowdown_timeout").as_double());
+
+  DynamicSpeedConfig spcfg;
+  spcfg.cruise_speed_mps = std::max(
+    0.10, this->get_parameter("speed_planner_cruise_speed").as_double());
+  spcfg.min_speed_mps = std::max(0.05, min_speed_);
+  spcfg.max_speed_mps = std::max(spcfg.min_speed_mps, max_speed_);
+  spcfg.max_lat_accel_mps2 = std::max(
+    0.10, this->get_parameter("speed_planner_max_lat_accel").as_double());
+  spcfg.plan_decel_mps2 = std::max(
+    0.20, this->get_parameter("speed_planner_plan_decel").as_double());
+  spcfg.max_accel_mps2 = std::max(
+    0.20, this->get_parameter("speed_planner_max_accel").as_double());
+  spcfg.exit_boost_accel_mps2 = std::max(
+    spcfg.max_accel_mps2,
+    this->get_parameter("speed_planner_exit_boost_accel").as_double());
+  spcfg.brake_margin_m = clamp(
+    this->get_parameter("speed_planner_brake_margin_m").as_double(), 0.0, 0.40);
+  if (digit_approach_speed_cap_ > 0.0) {
+    spcfg.digit_speed_cap_mps = digit_approach_speed_cap_;
+  }
+  dynamic_speed_planner_.set_config(spcfg);
 }
 
 void LineFollowerNode::setup_interfaces()
@@ -767,6 +802,10 @@ void LineFollowerNode::setup_interfaces()
   if (enable_smart_line_lost_recovery_ && !smart_lost_state_topic_.empty()) {
     line_lost_state_pub_ =
       this->create_publisher<std_msgs::msg::String>(smart_lost_state_topic_, 10);
+  }
+  if (enable_dynamic_speed_planner_ && !speed_planner_state_topic_.empty()) {
+    speed_planner_state_pub_ =
+      this->create_publisher<std_msgs::msg::String>(speed_planner_state_topic_, 10);
   }
   if (enable_ground_cone_avoidance_ && !ground_cone_state_topic_.empty()) {
     ground_cone_state_pub_ =
@@ -888,6 +927,8 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     finish_stop_last_logged_state_ = FinishStopState::IDLE;
     line_lost_recovery_.reset();
     line_lost_last_logged_phase_ = LineLostPhase::TRACKING;
+    dynamic_speed_planner_.reset();
+    speed_planner_last_logged_tag_ = SpeedLimiterTag::CRUISE;
 
     intersection_active_ = false;
     intersection_end_time_ = this->now();
@@ -907,6 +948,8 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
   {
     line_lost_recovery_.reset();
     line_lost_last_logged_phase_ = LineLostPhase::TRACKING;
+    dynamic_speed_planner_.reset();
+    speed_planner_last_logged_tag_ = SpeedLimiterTag::CRUISE;
   }
 
   start_enabled_ = new_state;
@@ -1025,6 +1068,7 @@ void LineFollowerNode::digit_slowdown_callback(const std_msgs::msg::Bool::Shared
   }
   digit_slowdown_active_ = msg->data;
   digit_slowdown_time_ = this->now();
+  speed_planner_last_log_time_ = this->now();
   det_turn_pulse_until_ = this->now();
   det_right_pulse_until_ = this->now();
 }
@@ -1079,6 +1123,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   if (!start_enabled_) {
     // 停车等待期间不累计连续弯判定、不发布有效质心，避免起步前/终点触发数字转向。
     g_curve_assist = CurveAssistRuntime{};
+    dynamic_speed_planner_.reset();
 
     static rclcpp::Time last_log_time = this->now();
     rclcpp::Time current_time = this->now();
@@ -1616,6 +1661,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     prev_err_valid_ = false;
     filtered_d_err_ = 0.0;
     g_curve_assist.speed_slew_initialized = false;
+    dynamic_speed_planner_.reset();
   } else {
     if (yellow_line_stop_active_ &&
         since_yellow_detection >= yellow_stop_duration_)
@@ -1733,6 +1779,73 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         g_curve_assist.speed_slew_initialized = true;
       } else {
         g_curve_assist.speed_slew_initialized = false;
+      }
+
+      if (enable_dynamic_speed_planner_) {
+        DynamicSpeedInput sp_in;
+        sp_in.now_sec = now.seconds();
+        sp_in.base_target_speed_mps = target_speed_;
+        sp_in.near_error = result.near_error;
+        sp_in.far_error = result.far_error;
+        sp_in.yaw_cmd_rps = yaw_cmd;
+        sp_in.reverse_curve_active = g_curve_assist.reverse_curve_active;
+        sp_in.map_valid = (active_track_map_snapshot_.map_type != TrackMapType::NONE);
+        sp_in.map_speed_ratio = active_track_map_snapshot_.pre_slowdown_target_speed_ratio;
+        sp_in.dist_to_next_landmark_m = active_track_map_snapshot_.dist_to_next_landmark_m;
+        sp_in.next_landmark_target_speed_mps =
+          active_track_map_snapshot_.next_landmark_target_speed_mps;
+        sp_in.finish_zone_likelihood = active_track_map_snapshot_.finish_zone_likelihood;
+        sp_in.dist_to_finish_m = active_track_map_snapshot_.dist_to_finish_m;
+        sp_in.cone_active =
+          (red_committed_dir_ != 0) ||
+          (red_last_active_valid_ && (now - red_last_active_time_).seconds() <= 0.25) ||
+          (enable_ground_cone_avoidance_ &&
+           ground_cone_last_logged_phase_ != GroundConePhase::IDLE);
+        if (red_cone_entry_speed > 0.0) {
+          sp_in.cone_speed_cap_mps = red_cone_entry_speed;
+        }
+        sp_in.digit_slowdown_active =
+          digit_slowdown_active_ &&
+          ((now - digit_slowdown_time_).seconds() >= 0.0) &&
+          ((now - digit_slowdown_time_).seconds() <= digit_slowdown_timeout_);
+        sp_in.digit_speed_cap_override_mps = digit_approach_speed_cap_;
+
+        const DynamicSpeedDecision sp_dec = dynamic_speed_planner_.step(sp_in);
+        speed_cmd = sp_dec.speed_mps;
+        if (post_y_curve_active) {
+          const double post_y_cruise_cap =
+            std::max(post_yellow_sharp_curve_speed_ + 0.19, 0.42);
+          speed_cmd = std::min(speed_cmd, post_y_cruise_cap);
+        }
+
+        if (speed_planner_state_pub_) {
+          char sbuf[256];
+          std::snprintf(
+            sbuf, sizeof(sbuf),
+            "v=%.2f env=%.2f lim=%s boost=%d vmap=%.2f vcurv=%.2f vbrk=%.2f vobs=%.2f vdig=%.2f vfin=%.2f",
+            sp_dec.speed_mps, sp_dec.raw_envelope_mps,
+            speed_limiter_tag_name(sp_dec.active_limiter),
+            sp_dec.exit_boost_active ? 1 : 0,
+            sp_dec.v_map, sp_dec.v_curv, sp_dec.v_brake,
+            sp_dec.v_obs, sp_dec.v_digit, sp_dec.v_finish);
+          std_msgs::msg::String sp_msg;
+          sp_msg.data = sbuf;
+          speed_planner_state_pub_->publish(sp_msg);
+        }
+
+        if (sp_dec.active_limiter != speed_planner_last_logged_tag_ ||
+            (now - speed_planner_last_log_time_).seconds() >= 0.50)
+        {
+          RCLCPP_INFO(
+            this->get_logger(),
+            "[SpeedPlan] v=%.2f (env=%.2f, lim=%s, boost=%d, map=%.2f, curv=%.2f, brk=%.2f)",
+            sp_dec.speed_mps, sp_dec.raw_envelope_mps,
+            speed_limiter_tag_name(sp_dec.active_limiter),
+            sp_dec.exit_boost_active ? 1 : 0,
+            sp_dec.v_map, sp_dec.v_curv, sp_dec.v_brake);
+          speed_planner_last_logged_tag_ = sp_dec.active_limiter;
+          speed_planner_last_log_time_ = now;
+        }
       }
 
       linear_speed = speed_cmd;
