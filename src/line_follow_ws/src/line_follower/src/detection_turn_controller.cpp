@@ -62,6 +62,8 @@ public:
     dual_track_hold_time_ = std::max(0.0, this->declare_parameter<double>("dual_track_hold_time", 0.30));
     border_margin_x_ = std::clamp(this->declare_parameter<double>("border_margin_x", 0.16), 0.02, 0.30);
     min_track_y_ = std::clamp(this->declare_parameter<double>("min_track_y", 0.45), 0.0, 0.90);
+    obs_window_size_ = std::clamp(static_cast<int>(this->declare_parameter<int>("obs_window_size", 14)), 3, 30);
+    zone_gold_cy_ = std::clamp(this->declare_parameter<double>("zone_gold_cy", 0.62), 0.40, 0.85);
     cross_below_margin_ = std::clamp(this->declare_parameter<double>("cross_below_margin", 0.14), 0.02, 0.30);
     border_early_margin_ = std::clamp(this->declare_parameter<double>("border_early_margin", 0.16), 0.01, 0.25);
     min_winner_share_ = std::clamp(this->declare_parameter<double>("min_winner_share", 0.50), 0.0, 1.0);
@@ -83,6 +85,12 @@ public:
     inlane_turn_duration_ = std::clamp(this->declare_parameter<double>("inlane_turn_duration", 1.75), 0.5, 3.0);
     inlane_rollover_hold_ = std::clamp(this->declare_parameter<double>("inlane_rollover_hold", 0.95), 0.2, 1.8);
     inlane_edge_guard_ = std::clamp(this->declare_parameter<double>("inlane_edge_guard", 0.28), 0.15, 0.45);
+    inlane_min_sec_after_yellow_ =
+      std::clamp(this->declare_parameter<double>("inlane_min_sec_after_yellow", 0.0), 0.0, 10.0);
+    fork_split_max_sec_after_yellow_ =
+      std::clamp(this->declare_parameter<double>("fork_split_max_sec_after_yellow", 0.0), 0.0, 10.0);
+    fork_right_min_yaw_ =
+      std::clamp(this->declare_parameter<double>("fork_right_min_yaw", 0.0), 0.0, 2.0);
     require_start_signal_ = this->declare_parameter<bool>("require_start_signal", true);
 
     line_centroid_topic_ = this->declare_parameter<std::string>(
@@ -95,6 +103,7 @@ public:
     last_centroid_time_ = now - rclcpp::Duration::from_seconds(10.0);
     hold_start_time_ = now;
     active_target_last_seen_ = now;
+    last_yellow_resume_time_ = now;
 
     detection_sub_ = this->create_subscription<ai_msgs::msg::PerceptionTargets>(
       detection_topic_, rclcpp::QoS(10).best_effort(),
@@ -209,6 +218,7 @@ private:
       inlane_centering_active_ = false;
       inlane_rollover_active_ = false;
       yellow_stopped_ = false;
+      has_yellow_resume_ = false;
       turn_cooldown_until_ = this->now();
     }
   }
@@ -240,6 +250,8 @@ private:
     } else if (s == "tracking") {
       if (yellow_stopped_) {
         yellow_stopped_ = false;
+        last_yellow_resume_time_ = this->now();
+        has_yellow_resume_ = true;
         clear_tracks();
       }
     }
@@ -253,7 +265,8 @@ private:
     double border_margin_x,
     double border_early,
     double min_normal_dy_travel,
-    int min_border_obs)
+    int min_border_obs,
+    double zone_gold_cy = 0.62)
   {
     std::array<double, 9> scores{};
     std::array<int, 9> counts{};
@@ -271,7 +284,7 @@ private:
       // 因此采用清晰区高斯钟形权重 + 裁边降权 + 温和时间衰减，避免单帧近距误检覆盖清晰期投票。
       const double age = static_cast<double>(n - 1 - i);
       const double w_rec = std::pow(0.92, age);
-      const double dy_gold = (o.cy - 0.62) / 0.12;
+      const double dy_gold = (o.cy - zone_gold_cy) / 0.12;
       const double w_zone = 0.30 + 0.70 * std::exp(-0.5 * dy_gold * dy_gold);
       const double edge_dist = std::min(o.cx, 1.0 - o.cx);
       const double w_edge = (edge_dist < 0.10) ? (0.45 + 5.5 * edge_dist) : 1.0;
@@ -514,7 +527,7 @@ private:
           tr.last_t = now;
           tr.max_cy = std::max(tr.max_cy, cy);
           tr.obs.push_back(TrackObs{now, digit, static_cast<double>(roi.confidence), cx, cy});
-          while (tr.obs.size() > 14) {
+          while (tr.obs.size() > static_cast<size_t>(obs_window_size_)) {
             tr.obs.pop_front();
           }
         } else {
@@ -552,7 +565,7 @@ private:
       }
       const TrackEval ev = evaluate_track(
         tr, y_ref, eff_y_tol, cross_below_margin_, border_margin_x_, border_early_margin_,
-        min_normal_dy_travel_, min_border_obs_);
+        min_normal_dy_travel_, min_border_obs_, zone_gold_cy_);
       if (ev.digit < 0) {
         continue;
       }
@@ -658,8 +671,19 @@ private:
 
   void trigger_turn(const rclcpp::Time & now, const TrackEval & winner, double y_ref, int ready_count)
   {
+    const double sec_since_yellow =
+      has_yellow_resume_ ? (now - last_yellow_resume_time_).seconds() : 1e9;
+    const bool in_fork_split_window =
+      (fork_split_max_sec_after_yellow_ > 0.0) &&
+      has_yellow_resume_ &&
+      (sec_since_yellow < fork_split_max_sec_after_yellow_);
+    const bool allow_inlane_now =
+      (inlane_min_sec_after_yellow_ <= 0.0) ||
+      !has_yellow_resume_ ||
+      (sec_since_yellow >= inlane_min_sec_after_yellow_);
     const bool use_inlane_centering =
       enable_inlane_centering_ &&
+      allow_inlane_now &&
       !winner.border_ready &&
       (ready_count >= 2) &&
       (std::abs(winner.cx - 0.50) <= 0.28);
@@ -670,8 +694,11 @@ private:
 
     const double x_diff = winner.cx - ref_x;
     const double y_diff = winner.cy - y_ref;
-    const double yaw = std::clamp(
+    double yaw = std::clamp(
       turn_direction_sign_ * x_diff * eff_gain, -max_yaw_rate_, max_yaw_rate_);
+    if (!use_inlane_centering && in_fork_split_window && fork_right_min_yaw_ > 0.0 && yaw < 0.0) {
+      yaw = std::clamp(std::min(yaw, -fork_right_min_yaw_), -max_yaw_rate_, max_yaw_rate_);
+    }
     if (std::abs(yaw) < 1e-4) {
       return;
     }
@@ -701,7 +728,8 @@ private:
       winner.digit, winner.max_conf, winner.share, x_diff, y_diff, eff_dur,
       cmd.linear.x, cmd.angular.z, ready_count,
       use_inlane_centering ? ", inlane-center" :
-      ((winner.border_ready && !winner.crossed) ? ", border-early" : ""));
+      (in_fork_split_window ? ", fork-split" :
+      ((winner.border_ready && !winner.crossed) ? ", border-early" : "")));
   }
 
   void on_timer()
@@ -742,6 +770,8 @@ private:
   double dual_track_hold_time_{0.30};
   double border_margin_x_{0.16};
   double min_track_y_{0.45};
+  int obs_window_size_{14};
+  double zone_gold_cy_{0.62};
   double cross_below_margin_{0.14};
   double border_early_margin_{0.16};
   double min_winner_share_{0.50};
@@ -760,11 +790,16 @@ private:
   double inlane_turn_duration_{1.75};
   double inlane_rollover_hold_{0.95};
   double inlane_edge_guard_{0.28};
+  double inlane_min_sec_after_yellow_{0.0};
+  double fork_split_max_sec_after_yellow_{0.0};
+  double fork_right_min_yaw_{0.0};
   bool require_start_signal_{true};
 
   // State
   bool start_enabled_{false};
   bool yellow_stopped_{false};
+  bool has_yellow_resume_{false};
+  rclcpp::Time last_yellow_resume_time_{0, 0, RCL_ROS_TIME};
   bool turning_{false};
   bool inlane_centering_active_{false};
   bool inlane_rollover_active_{false};

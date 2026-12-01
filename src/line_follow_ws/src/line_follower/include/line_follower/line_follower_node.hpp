@@ -14,6 +14,9 @@
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
 
+#include "line_follower/fork_map_memory.hpp"
+#include "line_follower/ground_cone_avoidance.hpp"
+
 namespace line_follower
 {
 
@@ -176,7 +179,13 @@ private:
   bool reverse_brake_active_{false};
   bool odom_received_{false};
   double odom_linear_speed_{0.0};
+  double odom_angular_z_{0.0};
   double odom_total_dist_m_{0.0};
+  double odom_x_m_{0.0};
+  double odom_y_m_{0.0};
+  bool odom_yaw_initialized_{false};
+  double odom_prev_raw_yaw_{0.0};
+  double odom_unwrapped_yaw_rad_{0.0};
   rclcpp::Time odom_receive_time_;
   rclcpp::Time reverse_brake_start_time_;
 
@@ -187,6 +196,8 @@ private:
 
   bool yellow_line_stop_active_{false};
   int yellow_line_detection_count_{0};
+  double yellow_last_dist_m_{-10.0};
+  bool yellow_last_dist_valid_{false};
   bool permanent_stop_{false};
   rclcpp::Time yellow_line_detection_time_;
 
@@ -197,6 +208,7 @@ private:
   double finish_black_bar_min_cov_{0.52};
   double finish_end_blue_min_ratio_{0.45};
   int finish_end_min_blobs_{2};
+  int finish_end_min_height_{12};
   int finish_end_min_transitions_{6};
   int finish_confirm_frames_{3};
   double finish_post_yellow_dist_{1.0};
@@ -250,6 +262,8 @@ private:
   bool red_turning_{false};
   double red_turn_yaw_cmd_{0.0};
   rclcpp::Time red_turn_end_time_;
+  bool enable_red_predictive_speed_{false};
+  double red_predictive_max_lat_accel_{0.42};
 
   // ============================================================
   // T-junction merge (fork map inner shortcut -> main road)
@@ -265,6 +279,12 @@ private:
   double tjunction_merge_yaw_{1.35};
   double tjunction_min_duration_{0.85};
   double tjunction_max_duration_{2.35};
+  double tjunction_top_dark_min_{0.75};
+  double tjunction_upper_road_max_{0.42};
+  double tjunction_exit_upper_road_min_{0.28};
+  double tjunction_max_arm_dist_{0.0};
+  int tjunction_confirm_frames_{1};
+  bool tjunction_adaptive_handoff_{false};
 
   bool tjunction_armed_{false};
   bool tjunction_active_{false};
@@ -274,6 +294,32 @@ private:
   rclcpp::Time tjunction_start_time_;
   int tjunction_narrow_frames_{0};
   int tjunction_wall_confirm_{0};
+  int tjunction_armed_yellow_count_{-1};
+
+  // ============================================================
+  // Fork map memory (shadow verification / optional opt-in arming)
+  // ============================================================
+  bool enable_fork_map_memory_shadow_{false};
+  bool enable_fork_map_memory_tmerge_arm_{false};
+  std::string fork_map_state_topic_{"/fork_map_memory/state"};
+  ForkMapMemory fork_map_memory_{};
+  ForkSegment fork_map_last_logged_segment_{ForkSegment::UNKNOWN};
+  ForkBranch fork_map_last_logged_branch_{ForkBranch::UNKNOWN};
+  bool fork_map_last_arm_{false};
+  double fork_map_last_log_dist_m_{-1.0};
+  bool det_right_pulse_active_{false};
+  rclcpp::Time det_right_pulse_until_;
+
+  // ============================================================
+  // Ground-plane homography swept-clearance red cone avoidance
+  // ============================================================
+  bool enable_ground_cone_avoidance_{false};
+  bool ground_cone_shadow_only_{true};
+  std::string ground_cone_calibration_file_;
+  std::string ground_cone_state_topic_{"/ground_cone_avoidance/state"};
+  GroundConeAvoidance ground_cone_avoidance_{};
+  GroundConePhase ground_cone_last_logged_phase_{GroundConePhase::IDLE};
+  rclcpp::Time ground_cone_last_log_time_;
 
   bool last_red_overlay_valid_{false};
   cv::Point2d last_red_center_img_{0.0, 0.0};
@@ -292,6 +338,16 @@ private:
   double curve_preview_last_yaw_rate_{0.0};
   rclcpp::Time curve_preview_last_time_;
 
+  // Opt-in post-yellow curve profile (e.g. Fork post-Y3 big hairpin + final right bend only)
+  bool enable_post_yellow_curve_profile_{false};
+  int post_yellow_curve_start_count_{3};
+  double post_yellow_curve_kp_{3.45};
+  double post_yellow_sharp_curve_threshold_{0.26};
+  double post_yellow_sharp_curve_speed_{0.10};
+  double post_yellow_base_far_weight_{0.24};
+  double post_yellow_max_far_weight_{0.48};
+  bool post_yellow_curve_logged_{false};
+
   // OPT1/OPT4 red-avoidance slew & release hold state
   bool red_slew_initialized_{false};
   double red_slew_last_yaw_{0.0};
@@ -300,6 +356,8 @@ private:
   rclcpp::Time red_last_active_time_;
 
   bool start_enabled_{false};
+  bool pause_time_valid_{false};
+  rclcpp::Time pause_start_time_;
   TrackState last_state_{TrackState::LOST};
   rclcpp::Time last_detection_time_;
 
@@ -310,6 +368,8 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr avoid_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr stop_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr fork_map_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr ground_cone_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr centroid_pub_;
 
   image_transport::Subscriber image_sub_;

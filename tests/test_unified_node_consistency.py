@@ -91,6 +91,8 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
             PKG_DIR / "include" / "line_follower" / "line_follower_node.hpp",
             PKG_DIR / "include" / "line_follower" / "fork_semifinal_line_follower_node.hpp",
             PKG_DIR / "include" / "line_follower" / "passable_gap_guidance.hpp",
+            PKG_DIR / "include" / "line_follower" / "fork_map_memory.hpp",
+            PKG_DIR / "include" / "line_follower" / "ground_cone_avoidance.hpp",
             PKG_DIR / "include" / "line_follower" / "red_lat_accel_limiter.hpp",
             PKG_DIR / "src" / "line_follower_node.cpp",
             PKG_DIR / "src" / "fork_semifinal_line_follower_node.cpp",
@@ -188,8 +190,14 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
 
         ring_yamls = sorted(PRESETS_DIR.rglob("YOLO_RING_*.yaml"))
         self.assertGreaterEqual(len(ring_yamls), 11)
+        fork_exp_ringstyle_yamls = sorted(PRESETS_DIR.rglob("YOLO_FORK_EXP_RINGSTYLE_*.yaml"))
+        self.assertGreaterEqual(len(fork_exp_ringstyle_yamls), 2)
         fork_yamls = sorted(
-            [p for p in PRESETS_DIR.rglob("YOLO_FORK_*.yaml")]
+            [
+                p
+                for p in PRESETS_DIR.rglob("YOLO_FORK_*.yaml")
+                if not p.name.startswith("YOLO_FORK_EXP_RINGSTYLE_")
+            ]
             + [p for p in PRESETS_DIR.glob("RB_S*.yaml")]
             + [p for p in PRESETS_DIR.glob("S_060*.yaml")]
         )
@@ -218,6 +226,26 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
                 lf = data["line_follower_node"]["ros__parameters"]
                 self.assertFalse(lf.get("enable_tjunction_merge", False))
                 self.assertFalse(lf.get("enable_passable_gap_red_avoid", False))
+
+        for ypath in fork_exp_ringstyle_yamls:
+            with self.subTest(preset=str(ypath.relative_to(PRESETS_DIR))):
+                data = _load_yaml(ypath)
+                self.assertIn("line_follower_node", data)
+                self.assertIn("detection_turn_controller", data)
+                self.assertIn("cmd_mux_node", data)
+
+                for node_name, decl_map in ring_node_declared.items():
+                    params = data[node_name]["ros__parameters"]
+                    for key, val in params.items():
+                        self.assertIn(
+                            key,
+                            decl_map,
+                            f"{ypath.name}: {node_name}.{key} is not declared in unified C++",
+                        )
+                        self.assertTrue(
+                            _is_yaml_value_compatible(val, decl_map[key]),
+                            f"{ypath.name}: {node_name}.{key}={val!r} incompatible with unified C++ {decl_map[key]}",
+                        )
 
         for ypath in fork_yamls:
             with self.subTest(preset=str(ypath.relative_to(PRESETS_DIR))):
@@ -292,7 +320,7 @@ class UnifiedNodeConsistencyTests(unittest.TestCase):
         self.assertRegex(fork_out, r"1\)\s+\[默认推荐基线\]\s+YOLO_FORK_BASE\.yaml")
         self.assertIn("RB_S078_083_R040_P050_Y005_CURVE_PREVIEW_F050_RC026_NOCUT.yaml", fork_out)
         self.assertIn("RB_S070_070_R040_P050_Y005_CURVE_PREVIEW_F050_RC026.yaml", fork_out)
-        self.assertNotIn("YOLO_FORK_EXP", fork_out)
+        self.assertIn("YOLO_FORK_EXP_RINGSTYLE_S045.yaml", fork_out)
         self.assertIn("best_modified_yolov8.bin", models_out)
         self.assertIn("best_modified_yolov8_v3.bin", models_out)
         self.assertIn("best_modified_yolov8s_v5.bin", models_out)
