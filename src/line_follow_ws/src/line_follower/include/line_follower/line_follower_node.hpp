@@ -16,6 +16,8 @@
 
 #include "line_follower/fork_map_memory.hpp"
 #include "line_follower/ground_cone_avoidance.hpp"
+#include "line_follower/ring_map_memory.hpp"
+#include "line_follower/track_map_memory.hpp"
 
 namespace line_follower
 {
@@ -314,6 +316,21 @@ private:
   double fork_map_last_log_dist_m_{-1.0};
   bool det_right_pulse_active_{false};
   rclcpp::Time det_right_pulse_until_;
+  int det_turn_pulse_dir_{0};
+  rclcpp::Time det_turn_pulse_until_;
+
+  // ============================================================
+  // Unified dual-map memory (Module #2: opt-in shared TrackMapSnapshot)
+  // ============================================================
+  bool enable_dual_map_memory_{false};
+  std::string map_memory_type_{"auto"};
+  bool dual_map_memory_shadow_only_{true};
+  std::string dual_map_state_topic_{"/track_map_memory/state"};
+  RingMapMemory ring_map_memory_{};
+  TrackMapSnapshot active_track_map_snapshot_{};
+  std::string dual_map_last_logged_seg_;
+  std::string dual_map_last_logged_branch_;
+  double dual_map_last_log_dist_m_{-1.0};
 
   // ============================================================
   // Ground-plane homography swept-clearance red cone avoidance
@@ -381,6 +398,7 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr stop_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr fork_map_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr dual_map_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr ground_cone_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr centroid_pub_;
 

@@ -109,6 +109,8 @@ LineFollowerNode::LineFollowerNode()
   last_detection_time_ = this->now();
   yellow_line_detection_time_ = this->now();
   digit_slowdown_time_ = this->now();
+  det_turn_pulse_until_ = this->now();
+  det_right_pulse_until_ = this->now();
   last_state_ = TrackState::LOST;
   yellow_line_stop_active_ = false;
   yellow_line_detection_count_ = 0;
@@ -367,6 +369,12 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("enable_fork_map_memory_tmerge_arm", false);
   this->declare_parameter("fork_map_state_topic", "/fork_map_memory/state");
 
+  // 双地图统一记忆系统（模块2：默认关闭，零侵入；Ring/Fork 共用定位接口）
+  this->declare_parameter("enable_dual_map_memory", false);
+  this->declare_parameter("map_memory_type", "auto");
+  this->declare_parameter("dual_map_memory_shadow_only", true);
+  this->declare_parameter("dual_map_state_topic", "/track_map_memory/state");
+
   // 地面单应矩阵 + 扫掠走廊红锥避让（默认关闭；Ring/Fork 通用）
   this->declare_parameter("enable_ground_cone_avoidance", false);
   this->declare_parameter("ground_cone_shadow_only", true);
@@ -588,6 +596,14 @@ void LineFollowerNode::declare_parameters()
     this->get_parameter("enable_fork_map_memory_tmerge_arm").as_bool();
   fork_map_state_topic_ = this->get_parameter("fork_map_state_topic").as_string();
 
+  enable_dual_map_memory_ =
+    this->get_parameter("enable_dual_map_memory").as_bool();
+  map_memory_type_ = this->get_parameter("map_memory_type").as_string();
+  dual_map_memory_shadow_only_ =
+    this->get_parameter("dual_map_memory_shadow_only").as_bool();
+  dual_map_state_topic_ =
+    this->get_parameter("dual_map_state_topic").as_string();
+
   enable_ground_cone_avoidance_ =
     this->get_parameter("enable_ground_cone_avoidance").as_bool();
   ground_cone_shadow_only_ =
@@ -670,6 +686,9 @@ void LineFollowerNode::setup_interfaces()
   if (enable_fork_map_memory_shadow_ && !fork_map_state_topic_.empty()) {
     fork_map_state_pub_ = this->create_publisher<std_msgs::msg::String>(fork_map_state_topic_, 10);
   }
+  if (enable_dual_map_memory_ && !dual_map_state_topic_.empty()) {
+    dual_map_state_pub_ = this->create_publisher<std_msgs::msg::String>(dual_map_state_topic_, 10);
+  }
   if (enable_ground_cone_avoidance_ && !ground_cone_state_topic_.empty()) {
     ground_cone_state_pub_ =
       this->create_publisher<std_msgs::msg::String>(ground_cone_state_topic_, 10);
@@ -695,7 +714,7 @@ void LineFollowerNode::setup_interfaces()
     odom_topic_, rclcpp::QoS(10),
     std::bind(&LineFollowerNode::odom_callback, this, std::placeholders::_1));
 
-  if (enable_tjunction_merge_ && !detection_cmd_topic_.empty()) {
+  if ((enable_tjunction_merge_ || enable_dual_map_memory_) && !detection_cmd_topic_.empty()) {
     det_cmd_sub_ = this->create_subscription<geometry_msgs::msg::Twist>(
       detection_cmd_topic_, rclcpp::QoS(10),
       std::bind(&LineFollowerNode::detection_cmd_callback, this, std::placeholders::_1));
@@ -776,6 +795,12 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     fork_map_last_logged_branch_ = ForkBranch::UNKNOWN;
     fork_map_last_arm_ = false;
     fork_map_last_log_dist_m_ = -1.0;
+    ring_map_memory_.reset_lap(odom_total_dist_m_, odom_unwrapped_yaw_rad_, true);
+    active_track_map_snapshot_ = TrackMapSnapshot{};
+    dual_map_last_logged_seg_.clear();
+    dual_map_last_logged_branch_.clear();
+    dual_map_last_log_dist_m_ = -1.0;
+    det_turn_pulse_dir_ = 0;
     det_right_pulse_active_ = false;
     digit_slowdown_active_ = false;
     ground_cone_avoidance_.reset();
@@ -865,6 +890,10 @@ void LineFollowerNode::detection_cmd_callback(const geometry_msgs::msg::Twist::S
     return;
   }
   const auto now = this->now();
+  if (std::abs(msg->angular.z) >= 0.20) {
+    det_turn_pulse_dir_ = (msg->angular.z > 0.0) ? 1 : -1;
+    det_turn_pulse_until_ = now + rclcpp::Duration::from_seconds(0.35);
+  }
   if (msg->angular.z <= -0.25) {
     det_right_pulse_active_ = true;
     det_right_pulse_until_ = now + rclcpp::Duration::from_seconds(0.35);
@@ -906,6 +935,8 @@ void LineFollowerNode::digit_slowdown_callback(const std_msgs::msg::Bool::Shared
   }
   digit_slowdown_active_ = msg->data;
   digit_slowdown_time_ = this->now();
+  det_turn_pulse_until_ = this->now();
+  det_right_pulse_until_ = this->now();
 }
 
 void LineFollowerNode::reverse_brake_timer_callback()
@@ -1329,6 +1360,16 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       yellow_last_dist_valid_ = true;
       if (enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_) {
         fork_map_memory_.on_yellow_line(yellow_line_detection_count_, odom_total_dist_m_);
+      }
+      if (enable_dual_map_memory_) {
+        const bool is_fork_map =
+          (map_memory_type_ == "fork") ||
+          (map_memory_type_ == "auto" && enable_tjunction_merge_);
+        if (is_fork_map && !(enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_)) {
+          fork_map_memory_.on_yellow_line(yellow_line_detection_count_, odom_total_dist_m_);
+        } else if (!is_fork_map && map_memory_type_ != "none") {
+          ring_map_memory_.on_yellow_line(yellow_line_detection_count_, odom_total_dist_m_);
+        }
       }
       visual_finish_confirm_frames_ = 0;
       visual_finish_pre_hits_ = 0;
@@ -2431,6 +2472,109 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         fork_map_last_log_dist_m_ = snap.calibrated_lap_dist_m;
       }
     }
+  }
+
+  if (odom_received_ && enable_dual_map_memory_ && map_memory_type_ != "none") {
+    const bool det_dir_now = (det_turn_pulse_dir_ != 0) && (now <= det_turn_pulse_until_);
+    if (!det_dir_now) {
+      det_turn_pulse_dir_ = 0;
+    }
+    const bool is_fork_map =
+      (map_memory_type_ == "fork") ||
+      (map_memory_type_ == "auto" && enable_tjunction_merge_);
+    if (is_fork_map) {
+      if (!(enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_)) {
+        const bool det_right_now = det_right_pulse_active_ && (now <= det_right_pulse_until_);
+        if (!det_right_now) {
+          det_right_pulse_active_ = false;
+        }
+        ForkMapInput mm_in;
+        mm_in.total_dist_m = odom_total_dist_m_;
+        mm_in.unwrapped_yaw_rad = odom_unwrapped_yaw_rad_;
+        mm_in.linear_speed_mps = odom_linear_speed_;
+        mm_in.angular_z_rps = odom_angular_z_;
+        mm_in.det_right_active = det_right_now;
+        mm_in.red_avoid_active = publish_avoid_cmd && !tjunction_active_;
+        mm_in.line_lost = (current_state == TrackState::LOST);
+        mm_in.t_merge_triggered = tjunction_triggered_this_tick || tjunction_active_;
+        mm_in.t_merge_completed = tjunction_completed_this_tick;
+        fork_map_memory_.update(mm_in);
+      }
+      active_track_map_snapshot_ = to_track_snapshot(
+        fork_map_memory_.snapshot(), fork_map_memory_.config());
+    } else {
+      TrackMapInput tm_in;
+      tm_in.total_dist_m = odom_total_dist_m_;
+      tm_in.unwrapped_yaw_rad = odom_unwrapped_yaw_rad_;
+      tm_in.linear_speed_mps = odom_linear_speed_;
+      tm_in.angular_z_rps = odom_angular_z_;
+      tm_in.det_right_active = (det_turn_pulse_dir_ < 0);
+      tm_in.det_turn_dir = det_turn_pulse_dir_;
+      tm_in.red_avoid_active = publish_avoid_cmd;
+      tm_in.line_lost = (current_state == TrackState::LOST);
+      active_track_map_snapshot_ = ring_map_memory_.update(tm_in);
+    }
+
+    if (dual_map_state_pub_) {
+      char buf[384];
+      std::snprintf(
+        buf, sizeof(buf),
+        "map=%s lap=%d seg=%s branch=%s s=%.2f dyaw=%.1f kexp=%.2f next=%s(%.2f) "
+        "dfin=%.2f fin=%.2f dig=%d vrec=%.2f hint=%d bias=%d y=%d",
+        map_type_name(active_track_map_snapshot_.map_type),
+        active_track_map_snapshot_.lap_index,
+        active_track_map_snapshot_.segment_name,
+        active_track_map_snapshot_.branch_name,
+        active_track_map_snapshot_.calibrated_lap_dist_m,
+        active_track_map_snapshot_.window_net_dyaw_deg,
+        active_track_map_snapshot_.expected_curvature_inv_m,
+        active_track_map_snapshot_.next_landmark_name,
+        active_track_map_snapshot_.dist_to_next_landmark_m,
+        active_track_map_snapshot_.dist_to_finish_m,
+        active_track_map_snapshot_.finish_zone_likelihood,
+        active_track_map_snapshot_.in_digit_zone ? 1 : 0,
+        active_track_map_snapshot_.recommended_speed_mps,
+        active_track_map_snapshot_.lost_line_recovery_hint_dir,
+        active_track_map_snapshot_.red_avoid_curve_bias_dir,
+        yellow_line_detection_count_);
+      std_msgs::msg::String state_msg;
+      state_msg.data = buf;
+      dual_map_state_pub_->publish(state_msg);
+    }
+
+    const bool changed =
+      (dual_map_last_logged_seg_ != active_track_map_snapshot_.segment_name) ||
+      (dual_map_last_logged_branch_ != active_track_map_snapshot_.branch_name);
+    const bool heartbeat =
+      (dual_map_last_log_dist_m_ < 0.0) ||
+      ((active_track_map_snapshot_.calibrated_lap_dist_m - dual_map_last_log_dist_m_) >= 1.2);
+    if (changed || heartbeat) {
+      RCLCPP_INFO(
+        this->get_logger(),
+        "[DualMapMem %s] mode=%s lap=%d seg=%s branch=%s s=%.2fm next=%s(%.2fm) dfin=%.2fm fin=%.2f kexp=%.2f hint=%d",
+        map_type_name(active_track_map_snapshot_.map_type),
+        dual_map_memory_shadow_only_ ? "SHADOW" : "ACTIVE",
+        active_track_map_snapshot_.lap_index,
+        active_track_map_snapshot_.segment_name,
+        active_track_map_snapshot_.branch_name,
+        active_track_map_snapshot_.calibrated_lap_dist_m,
+        active_track_map_snapshot_.next_landmark_name,
+        active_track_map_snapshot_.dist_to_next_landmark_m,
+        active_track_map_snapshot_.dist_to_finish_m,
+        active_track_map_snapshot_.finish_zone_likelihood,
+        active_track_map_snapshot_.expected_curvature_inv_m,
+        active_track_map_snapshot_.lost_line_recovery_hint_dir);
+      dual_map_last_logged_seg_ = active_track_map_snapshot_.segment_name;
+      dual_map_last_logged_branch_ = active_track_map_snapshot_.branch_name;
+      dual_map_last_log_dist_m_ = active_track_map_snapshot_.calibrated_lap_dist_m;
+    }
+  } else if (odom_received_ &&
+             (enable_fork_map_memory_shadow_ || enable_fork_map_memory_tmerge_arm_))
+  {
+    active_track_map_snapshot_ = to_track_snapshot(
+      fork_map_memory_.snapshot(), fork_map_memory_.config());
+  } else {
+    active_track_map_snapshot_ = TrackMapSnapshot{};
   }
 
   if (current_state != last_state_ ||

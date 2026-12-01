@@ -5,6 +5,8 @@
 #include <cmath>
 #include <deque>
 
+#include "line_follower/track_map_memory.hpp"
+
 namespace line_follower {
 
 enum class ForkSegment : int {
@@ -621,6 +623,113 @@ private:
     }
   }
 };
+
+inline TrackMapSnapshot to_track_snapshot(
+  const ForkMapSnapshot & s,
+  const ForkMapConfig & cfg = ForkMapConfig{})
+{
+  TrackMapSnapshot out;
+  out.map_type = TrackMapType::FORK;
+  out.segment_name = segment_name(s.segment);
+  out.branch_name = branch_name(s.branch);
+  out.lap_index = s.lap_index;
+  out.yellow_seen_count = s.yellow_seen_count;
+
+  out.lap_dist_m = s.lap_dist_m;
+  out.calibrated_lap_dist_m = s.calibrated_lap_dist_m;
+  out.lap_yaw_deg = s.lap_yaw_deg;
+
+  out.window_dist_m = s.window_dist_m;
+  out.window_net_dyaw_deg = s.window_net_dyaw_deg;
+  out.window_monotonicity = s.window_monotonicity;
+  out.window_curvature_inv_m = s.window_curvature_inv_m;
+  out.window_avoid_ratio = s.window_avoid_ratio;
+
+  out.dist_to_next_landmark_m = s.dist_to_next_landmark_m;
+  out.next_landmark_name = s.next_landmark_name;
+
+  const double finish_m =
+    (s.branch == ForkBranch::OUTER_PENINSULA) ?
+    cfg.outer_finish_lap_dist_m :
+    cfg.inner_finish_lap_dist_m;
+  out.dist_to_finish_m = std::max(0.0, finish_m - s.calibrated_lap_dist_m);
+
+  out.pre_slowdown_advisory = s.pre_slowdown_advisory;
+  out.pre_slowdown_target_speed_ratio = s.pre_slowdown_target_speed_ratio;
+  out.finish_zone_likelihood = s.finish_zone_likelihood;
+  out.arm_tmerge = s.arm_tmerge;
+  out.lost_line_recovery_hint_dir = s.lost_line_recovery_hint_dir;
+  out.red_avoid_curve_bias_dir = s.red_avoid_curve_bias_dir;
+
+  switch (s.segment) {
+    case ForkSegment::START_CORRIDOR:
+      out.expected_curvature_inv_m = 0.05;
+      out.recommended_speed_mps = 0.72;
+      out.next_landmark_target_speed_mps = 0.50;
+      break;
+    case ForkSegment::FORK1_BRANCH:
+      out.in_digit_zone = true;
+      out.expected_curvature_inv_m = 0.75;
+      out.recommended_speed_mps = 0.56;
+      out.next_landmark_target_speed_mps = 0.48;
+      break;
+    case ForkSegment::TRANSIT_TO_FORK2:
+      out.expected_curvature_inv_m = 0.25;
+      out.recommended_speed_mps = 0.66;
+      out.next_landmark_target_speed_mps = 0.48;
+      break;
+    case ForkSegment::FORK2_DECISION:
+      out.in_digit_zone = true;
+      out.expected_curvature_inv_m = 0.90;
+      out.recommended_speed_mps = 0.54;
+      out.next_landmark_target_speed_mps = 0.42;
+      break;
+    case ForkSegment::INNER_APPROACH_T:
+      out.expected_curvature_inv_m = 0.60;
+      out.recommended_speed_mps = 0.50;
+      out.next_landmark_target_speed_mps = 0.34;
+      if (out.lost_line_recovery_hint_dir == 0) {
+        out.lost_line_recovery_hint_dir = -1;
+      }
+      break;
+    case ForkSegment::T_MERGE_EXEC:
+      out.expected_curvature_inv_m = 2.20;
+      out.recommended_speed_mps = 0.34;
+      out.next_landmark_target_speed_mps = 0.34;
+      if (out.lost_line_recovery_hint_dir == 0) {
+        out.lost_line_recovery_hint_dir = 1;
+      }
+      break;
+    case ForkSegment::OUTER_PENINSULA:
+      out.expected_curvature_inv_m = 1.45;
+      out.recommended_speed_mps = 0.56;
+      out.next_landmark_target_speed_mps = 0.45;
+      if (out.lost_line_recovery_hint_dir == 0 && s.window_net_dyaw_deg <= -15.0) {
+        out.lost_line_recovery_hint_dir = -1;
+      }
+      break;
+    case ForkSegment::POST_MERGE_LOOP:
+      out.expected_curvature_inv_m = 1.10;
+      out.recommended_speed_mps = 0.58;
+      out.next_landmark_target_speed_mps = 0.40;
+      break;
+    case ForkSegment::FINISH_APPROACH:
+      out.expected_curvature_inv_m = 2.35;
+      out.recommended_speed_mps = 0.42;
+      out.next_landmark_target_speed_mps = 0.28;
+      if (out.lost_line_recovery_hint_dir == 0 && std::abs(s.window_net_dyaw_deg) >= 12.0) {
+        out.lost_line_recovery_hint_dir = (s.window_net_dyaw_deg >= 0.0) ? 1 : -1;
+      }
+      break;
+    case ForkSegment::UNKNOWN:
+    default:
+      out.expected_curvature_inv_m = 0.30;
+      out.recommended_speed_mps = 0.60;
+      out.next_landmark_target_speed_mps = 0.50;
+      break;
+  }
+  return out;
+}
 
 }  // namespace line_follower
 
