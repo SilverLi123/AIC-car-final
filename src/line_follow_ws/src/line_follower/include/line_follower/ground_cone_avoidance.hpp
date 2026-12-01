@@ -781,8 +781,14 @@ public:
       double raw_yaw = in.nominal_yaw_rps;
       if (side_ > 0) {
         raw_yaw = std::max(raw_yaw, -return_allow);
+        if (!in.line_target_valid) {
+          raw_yaw = std::min(raw_yaw, 0.35);
+        }
       } else {
         raw_yaw = std::min(raw_yaw, return_allow);
+        if (!in.line_target_valid) {
+          raw_yaw = std::max(raw_yaw, -0.35);
+        }
       }
       double speed_cmd = in.nominal_speed_mps;
       double yaw_cmd = 0.0;
@@ -897,17 +903,22 @@ public:
     const double phys_half_keepout =
       cone_radius_m_ + config_.vehicle_half_width_m + 0.012;
 
+    const double turning_toward_cone =
+      std::max(0.0, -static_cast<double>(chosen_side) * last_cmd_yaw_);
+    const double turn_in_lead_m =
+      std::min(0.055, 0.14 * std::clamp(cone_x, 0.20, 0.55) * turning_toward_cone);
+
     double y_target = y_nom_arc;
     double delta_y = 0.0;
     if (chosen_side > 0) {
-      const double cone_safe = (cone_y + cone_radius_m_) + req_half_w;
+      const double cone_safe = (cone_y + cone_radius_m_) + req_half_w + turn_in_lead_m;
       const double cone_hard_floor = cone_y + phys_half_keepout;
       const double eff_hard_left = std::max(border_hard_left, cone_hard_floor);
       const double y_goal = std::min(cone_safe, eff_hard_left);
       delta_y = std::max(0.0, y_goal - y_nom_arc);
       y_target = std::clamp(std::max(y_nom_arc, y_goal), cone_hard_floor, eff_hard_left);
     } else {
-      const double cone_safe = (cone_y - cone_radius_m_) - req_half_w;
+      const double cone_safe = (cone_y - cone_radius_m_) - req_half_w - turn_in_lead_m;
       const double cone_hard_cap = cone_y - phys_half_keepout;
       const double eff_hard_right = std::min(border_hard_right, cone_hard_cap);
       const double y_goal = std::max(cone_safe, eff_hard_right);
@@ -934,12 +945,14 @@ public:
       {0.25, std::min(in.nominal_speed_mps, config_.max_pass_speed_mps), in.odom_speed_mps * 0.75});
     const double pure_pursuit_yaw = kappa_target * v_ctrl_nom;
     double raw_yaw = pure_pursuit_yaw;
+    const bool allow_nominal_curve_preserve =
+      in.line_target_valid && (chosen_margin >= 0.02);
     if (no_avoid_needed) {
       raw_yaw = in.nominal_yaw_rps;
-    } else if (chosen_side > 0 && in.nominal_yaw_rps > pure_pursuit_yaw) {
+    } else if (allow_nominal_curve_preserve && chosen_side > 0 && in.nominal_yaw_rps > pure_pursuit_yaw) {
       // Passing LEFT of cone while curve already turns sharper LEFT: preserve curve yaw.
       raw_yaw = in.nominal_yaw_rps;
-    } else if (chosen_side < 0 && in.nominal_yaw_rps < pure_pursuit_yaw) {
+    } else if (allow_nominal_curve_preserve && chosen_side < 0 && in.nominal_yaw_rps < pure_pursuit_yaw) {
       // Passing RIGHT of cone while curve already turns sharper RIGHT: preserve curve yaw.
       raw_yaw = in.nominal_yaw_rps;
     }
@@ -952,8 +965,11 @@ public:
     const double squeeze_t = no_avoid_needed ?
       0.0 :
       std::clamp((0.055 - chosen_margin) / 0.08, 0.0, 1.0);
-    const double v_squeeze =
+    double v_squeeze =
       config_.max_pass_speed_mps - squeeze_t * (config_.max_pass_speed_mps - config_.tight_gap_speed_mps);
+    if (turning_toward_cone >= 0.30 && !no_avoid_needed && cone_x <= 0.56) {
+      v_squeeze = std::min(v_squeeze, 0.42);
+    }
     double pre_speed = (in.nominal_speed_mps > 0.0) ?
       std::clamp(
         std::min({in.nominal_speed_mps, v_lat, v_squeeze}),

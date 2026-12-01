@@ -2882,16 +2882,22 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
     static_cast<float>(width) * 0.5F,
     static_cast<float>(roi_height) * 0.70F);
 
+  const int min_fallback_bottom = static_cast<int>(static_cast<double>(roi_height) * 0.50);
   if (!contours.empty()) {
     double max_area = 0.0;
     size_t best_index = 0;
 
     for (size_t i = 0; i < contours.size(); ++i) {
       const double area = cv::contourArea(contours[i]);
-      if (area > max_area) {
-        max_area = area;
-        best_index = i;
+      if (area <= max_area) {
+        continue;
       }
+      const cv::Rect bb = cv::boundingRect(contours[i]);
+      if (bb.y + bb.height < min_fallback_bottom) {
+        continue;
+      }
+      max_area = area;
+      best_index = i;
     }
 
     if (max_area >= min_contour_area_) {

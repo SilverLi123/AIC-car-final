@@ -314,6 +314,7 @@ private:
       inlane_rollover_active_ = false;
       target_tracking_active_ = false;
       target_tracking_centered_ = false;
+      active_target_cx_rate_ = 0.0;
       yellow_stopped_ = false;
       has_yellow_resume_ = false;
       turn_cooldown_until_ = this->now();
@@ -350,6 +351,7 @@ private:
       inlane_rollover_active_ = false;
       target_tracking_active_ = false;
       target_tracking_centered_ = false;
+      active_target_cx_rate_ = 0.0;
       turn_cooldown_until_ = this->now();
       publish_digit_slowdown(false);
     } else if (s == "tracking") {
@@ -493,14 +495,15 @@ private:
 
         // 边界安全护栏：若车身已接近黑线边缘（道路质心偏移超限），立即回正角速度防压线
         const double lane_offset = last_centroid_norm_x_ - 0.50;
-        const bool near_edge_left = (active_turn_dir_ > 0.0 && lane_offset > inlane_edge_guard_);
-        const bool near_edge_right = (active_turn_dir_ < 0.0 && lane_offset < -inlane_edge_guard_);
+        const bool near_edge_left = (turning_cmd_.angular.z > 0.05 && lane_offset > inlane_edge_guard_);
+        const bool near_edge_right = (turning_cmd_.angular.z < -0.05 && lane_offset < -inlane_edge_guard_);
         if (near_edge_left || near_edge_right) {
           turning_cmd_.angular.z = 0.0;
           if (inlane_rollover_active_) {
             turning_ = false;
             inlane_centering_active_ = false;
             inlane_rollover_active_ = false;
+            active_target_cx_rate_ = 0.0;
             return;
           }
           cmd_pub_->publish(turning_cmd_);
@@ -512,7 +515,7 @@ private:
         }
 
         // 在当前帧中按空间最近邻追踪已选定的目标数字（不切换目标）
-        double best_dist = 0.22;
+        double best_dist = ((now - active_target_last_seen_).seconds() >= 0.12) ? 0.28 : 0.22;
         double live_cx = -1.0;
         double live_cy = 0.0;
         for (const auto & target : msg->targets) {
@@ -543,11 +546,16 @@ private:
         }
 
         if (live_cx >= 0.0) {
+          const double dt_seen = (now - active_target_last_seen_).seconds();
+          if (dt_seen >= 0.015 && dt_seen <= 0.35) {
+            const double inst_rate = std::clamp((live_cx - active_target_cx_) / dt_seen, -1.8, 1.8);
+            active_target_cx_rate_ = 0.50 * active_target_cx_rate_ + 0.50 * inst_rate;
+          }
           active_target_cx_ = live_cx;
           active_target_cy_ = std::max(active_target_cy_, live_cy);
           active_target_last_seen_ = now;
           const double err_center = live_cx - 0.50;
-          if (live_cy >= 0.80 && std::abs(err_center) < 0.11) {
+          if (live_cy >= 0.80 && std::abs(err_center) < 0.09) {
             // 目标数字已居中并到达画面底边：转入直行滚压阶段，让前后轴完整压过数字中心
             inlane_rollover_active_ = true;
             turning_cmd_.angular.z = 0.0;
@@ -563,10 +571,11 @@ private:
               live_cx, live_cy, inlane_rollover_hold_);
             return;
           }
+          const double pred_err = err_center + 0.12 * active_target_cx_rate_;
           const double eff_inlane_max =
             (inlane_max_yaw_rate_ > 0.0) ? std::min(max_yaw_rate_, inlane_max_yaw_rate_) : max_yaw_rate_;
           turning_cmd_.angular.z = std::clamp(
-            turn_direction_sign_ * err_center * inlane_yaw_gain_, -eff_inlane_max, eff_inlane_max);
+            turn_direction_sign_ * pred_err * inlane_yaw_gain_, -eff_inlane_max, eff_inlane_max);
           cmd_pub_->publish(turning_cmd_);
         } else if ((active_target_cy_ >= 0.76 && (now - active_target_last_seen_).seconds() >= 0.09) ||
                    (now - active_target_last_seen_).seconds() >= 0.18)
@@ -869,11 +878,26 @@ private:
       return;
     }
 
-    trigger_turn(now, winner, y_ref, static_cast<int>(credible.size()));
+    double winner_cx_rate = 0.0;
+    double best_win_dist = 0.08;
+    for (const auto & tr : tracks_) {
+      const double d = std::hypot(tr.cx - winner.cx, tr.cy - winner.cy);
+      if (d < best_win_dist && tr.obs.size() >= 2U) {
+        const double dt_obs = (tr.obs.back().t - tr.obs.front().t).seconds();
+        if (dt_obs >= 0.03) {
+          winner_cx_rate = std::clamp((tr.obs.back().cx - tr.obs.front().cx) / dt_obs, -1.8, 1.8);
+          best_win_dist = d;
+        }
+      }
+    }
+
+    trigger_turn(now, winner, y_ref, static_cast<int>(credible.size()), winner_cx_rate);
     clear_tracks();
   }
 
-  void trigger_turn(const rclcpp::Time & now, const TrackEval & winner, double y_ref, int ready_count)
+  void trigger_turn(
+    const rclcpp::Time & now, const TrackEval & winner, double y_ref, int ready_count,
+    double winner_cx_rate = 0.0)
   {
     publish_digit_slowdown(false);
     const double sec_since_yellow =
@@ -891,7 +915,7 @@ private:
       enable_inlane_centering_ &&
       allow_inlane &&
       !winner.border_ready &&
-      (ready_count >= 2) &&
+      (ready_count >= 1) &&
       (std::abs(winner.cx - 0.50) <= 0.28);
     const double ref_x = (use_inlane_centering || use_image_center_ref_) ? 0.50 : last_centroid_norm_x_;
     const double eff_gain = use_inlane_centering ? inlane_yaw_gain_ : yaw_gain_;
@@ -902,14 +926,16 @@ private:
 
     const double x_diff = winner.cx - ref_x;
     const double y_diff = winner.cy - y_ref;
+    active_target_cx_rate_ = use_inlane_centering ? winner_cx_rate : 0.0;
+    const double eff_x_diff = use_inlane_centering ? (x_diff + 0.12 * active_target_cx_rate_) : x_diff;
     double yaw = std::clamp(
-      turn_direction_sign_ * x_diff * eff_gain, -eff_max_yaw, eff_max_yaw);
+      turn_direction_sign_ * eff_x_diff * eff_gain, -eff_max_yaw, eff_max_yaw);
     if (!use_inlane_centering && in_fork_split_window && fork_right_min_yaw_ > 0.0 &&
         yaw < 0.0 && x_diff >= 0.12)
     {
       yaw = std::clamp(std::min(yaw, -fork_right_min_yaw_), -max_yaw_rate_, max_yaw_rate_);
     }
-    if (std::abs(yaw) < 1e-4) {
+    if (!use_inlane_centering && std::abs(yaw) < 1e-4) {
       return;
     }
 
@@ -1119,18 +1145,20 @@ private:
       inlane_rollover_active_ = false;
       target_tracking_active_ = false;
       target_tracking_centered_ = false;
+      active_target_cx_rate_ = 0.0;
       return;
     }
     if (inlane_centering_active_) {
       const double lane_offset = last_centroid_norm_x_ - 0.50;
-      const bool near_edge_left = (active_turn_dir_ > 0.0 && lane_offset > inlane_edge_guard_);
-      const bool near_edge_right = (active_turn_dir_ < 0.0 && lane_offset < -inlane_edge_guard_);
+      const bool near_edge_left = (turning_cmd_.angular.z > 0.05 && lane_offset > inlane_edge_guard_);
+      const bool near_edge_right = (turning_cmd_.angular.z < -0.05 && lane_offset < -inlane_edge_guard_);
       if (near_edge_left || near_edge_right) {
         turning_cmd_.angular.z = 0.0;
         if (inlane_rollover_active_) {
           turning_ = false;
           inlane_centering_active_ = false;
           inlane_rollover_active_ = false;
+          active_target_cx_rate_ = 0.0;
           return;
         }
       }
@@ -1203,6 +1231,7 @@ private:
   bool target_tracking_centered_{false};
   double active_target_cx_{0.5};
   double active_target_cy_{0.5};
+  double active_target_cx_rate_{0.0};
   rclcpp::Time active_target_last_seen_{0, 0, RCL_ROS_TIME};
   double active_turn_dir_{0.0};
   double active_initial_abs_yaw_{0.0};
