@@ -17,6 +17,7 @@
 #include "line_follower/finish_stop_controller.hpp"
 #include "line_follower/fork_map_memory.hpp"
 #include "line_follower/ground_cone_avoidance.hpp"
+#include "line_follower/line_lost_recovery.hpp"
 #include "line_follower/ring_map_memory.hpp"
 #include "line_follower/track_map_memory.hpp"
 
@@ -41,6 +42,8 @@ struct ProcessingResult
   double centroid_ref_y{0.0};
 
   double error{0.0};
+  double near_error{0.0};
+  double far_error{0.0};
   TrackState state{TrackState::LOST};
 
   cv::Mat roi_bgr;
@@ -344,6 +347,14 @@ private:
   FinishStopState finish_stop_last_logged_state_{FinishStopState::IDLE};
 
   // ============================================================
+  // Smart line-lost recovery (Module #4: opt-in)
+  // ============================================================
+  bool enable_smart_line_lost_recovery_{false};
+  std::string smart_lost_state_topic_{"/line_lost_recovery/state"};
+  LineLostRecovery line_lost_recovery_{};
+  LineLostPhase line_lost_last_logged_phase_{LineLostPhase::TRACKING};
+
+  // ============================================================
   // Ground-plane homography swept-clearance red cone avoidance
   // ============================================================
   bool enable_ground_cone_avoidance_{false};
@@ -411,6 +422,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr fork_map_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr dual_map_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr finish_stop_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr line_lost_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr ground_cone_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr centroid_pub_;
 

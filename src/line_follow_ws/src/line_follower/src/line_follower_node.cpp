@@ -235,6 +235,13 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("finish_stop_margin_m", 0.06);
   this->declare_parameter("finish_stop_settled_sec", 0.25);
   this->declare_parameter("finish_stop_state_topic", "/finish_stop/state");
+  this->declare_parameter("enable_smart_line_lost_recovery", false);
+  this->declare_parameter("smart_lost_recovery_speed", 0.22);
+  this->declare_parameter("smart_lost_search_speed", 0.18);
+  this->declare_parameter("smart_lost_max_dist_m", 0.70);
+  this->declare_parameter("smart_lost_max_yaw_deg", 75.0);
+  this->declare_parameter("smart_lost_max_time_sec", 2.20);
+  this->declare_parameter("smart_lost_state_topic", "/line_lost_recovery/state");
   this->declare_parameter("enable_reverse_brake", false);
   this->declare_parameter("odom_topic", "/odom");
   this->declare_parameter("reverse_speed", 0.0);
@@ -711,6 +718,24 @@ void LineFollowerNode::declare_parameters()
     finish_stop_controller_.set_homography(fs_gh);
   }
 
+  enable_smart_line_lost_recovery_ =
+    this->get_parameter("enable_smart_line_lost_recovery").as_bool();
+  smart_lost_state_topic_ =
+    this->get_parameter("smart_lost_state_topic").as_string();
+  LineLostConfig llcfg;
+  llcfg.coast_speed_mps = std::max(
+    0.05, this->get_parameter("smart_lost_recovery_speed").as_double());
+  llcfg.search_speed_mps = std::max(
+    0.05, this->get_parameter("smart_lost_search_speed").as_double());
+  llcfg.max_yaw_rate_rps = std::max(0.2, max_yaw_rate_);
+  llcfg.max_lost_dist_m = std::max(
+    0.15, this->get_parameter("smart_lost_max_dist_m").as_double());
+  llcfg.max_lost_yaw_deg = std::max(
+    15.0, this->get_parameter("smart_lost_max_yaw_deg").as_double());
+  llcfg.max_lost_time_sec = std::max(
+    0.30, this->get_parameter("smart_lost_max_time_sec").as_double());
+  line_lost_recovery_.set_config(llcfg);
+
   line_lost_stop_time_ = this->get_parameter("line_lost_stop_time").as_double();
   speed_gain_damping_ = this->get_parameter("speed_gain_damping").as_double();
   publish_debug_image_ = this->get_parameter("publish_debug_image").as_bool();
@@ -738,6 +763,10 @@ void LineFollowerNode::setup_interfaces()
   if (enable_finish_stop_controller_ && !finish_stop_state_topic_.empty()) {
     finish_stop_state_pub_ =
       this->create_publisher<std_msgs::msg::String>(finish_stop_state_topic_, 10);
+  }
+  if (enable_smart_line_lost_recovery_ && !smart_lost_state_topic_.empty()) {
+    line_lost_state_pub_ =
+      this->create_publisher<std_msgs::msg::String>(smart_lost_state_topic_, 10);
   }
   if (enable_ground_cone_avoidance_ && !ground_cone_state_topic_.empty()) {
     ground_cone_state_pub_ =
@@ -857,6 +886,8 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
     finish_stop_controller_.reset();
     finish_stop_last_logged_state_ = FinishStopState::IDLE;
+    line_lost_recovery_.reset();
+    line_lost_last_logged_phase_ = LineLostPhase::TRACKING;
 
     intersection_active_ = false;
     intersection_end_time_ = this->now();
@@ -869,6 +900,13 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
       this->get_logger(),
       "New lap reset (%s): yellow count=0, tjunction reset, permanent stop cleared.",
       was_perm ? "after permanent stop" : "after >=2s pause");
+  }
+
+  if (!old_state && new_state &&
+      line_lost_recovery_.phase() == LineLostPhase::SAFETY_ABORT)
+  {
+    line_lost_recovery_.reset();
+    line_lost_last_logged_phase_ = LineLostPhase::TRACKING;
   }
 
   start_enabled_ = new_state;
@@ -2445,6 +2483,81 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   }
 
   // ============================================================
+  // 智能丢线恢复（模块4：历史轨迹 + 航向/里程计 + 双地图提示融合 + 安全退出）
+  // ============================================================
+  if (enable_smart_line_lost_recovery_) {
+    const bool special_maneuver_active =
+      yellow_stop_now || tjunction_active_ || intersection_active_ || red_turning_;
+    if (special_maneuver_active) {
+      line_lost_recovery_.reset();
+      line_lost_last_logged_phase_ = LineLostPhase::TRACKING;
+    } else {
+      LineLostStepInput ll_in;
+      ll_in.now_sec = now.seconds();
+      ll_in.line_detected = (result_opt && result_opt->line_detected);
+      if (result_opt) {
+        ll_in.near_error = result_opt->near_error;
+        ll_in.far_error = result_opt->far_error;
+      }
+      ll_in.nominal_speed_mps = linear_speed;
+      ll_in.nominal_yaw_rps = yaw_rate;
+      ll_in.odom_valid = odom_received_ && ((now - odom_receive_time_).seconds() <= 0.30);
+      ll_in.odom_total_dist_m = odom_total_dist_m_;
+      ll_in.odom_yaw_rad = odom_unwrapped_yaw_rad_;
+      ll_in.map_hint_dir = active_track_map_snapshot_.lost_line_recovery_hint_dir;
+      ll_in.map_hint_valid = (active_track_map_snapshot_.map_type != TrackMapType::NONE);
+      ll_in.yield_to_finish_stop =
+        enable_finish_stop_controller_ && !finish_stop_shadow_only_ &&
+        (finish_stop_controller_.state() == FinishStopState::END_LOCKED ||
+         finish_stop_controller_.state() == FinishStopState::BRAKING ||
+         finish_stop_controller_.state() == FinishStopState::SETTLED);
+
+      const LineLostDecision ll_dec = line_lost_recovery_.step(ll_in);
+
+      if (line_lost_state_pub_) {
+        char lbuf[224];
+        std::snprintf(
+          lbuf, sizeof(lbuf),
+          "phase=%s ovr=%d stop=%d dir=%d ds=%.2f dyaw=%.1f dt=%.2f v=%.2f w=%.2f reason=%s",
+          line_lost_phase_name(ll_dec.phase),
+          ll_dec.override_control ? 1 : 0,
+          ll_dec.publish_stop ? 1 : 0,
+          ll_dec.chosen_dir,
+          ll_dec.lost_dist_m,
+          ll_dec.lost_yaw_deg,
+          ll_dec.lost_time_sec,
+          ll_dec.speed,
+          ll_dec.yaw,
+          ll_dec.reason);
+        std_msgs::msg::String ll_msg;
+        ll_msg.data = lbuf;
+        line_lost_state_pub_->publish(ll_msg);
+      }
+
+      if (ll_dec.phase != line_lost_last_logged_phase_) {
+        RCLCPP_INFO(
+          this->get_logger(),
+          "[LineLostRecovery] %s -> %s (dir=%d, ds=%.2fm, dyaw=%.1fdeg, dt=%.2fs, reason=%s)",
+          line_lost_phase_name(line_lost_last_logged_phase_),
+          line_lost_phase_name(ll_dec.phase),
+          ll_dec.chosen_dir, ll_dec.lost_dist_m, ll_dec.lost_yaw_deg,
+          ll_dec.lost_time_sec, ll_dec.reason);
+        line_lost_last_logged_phase_ = ll_dec.phase;
+      }
+
+      if (ll_dec.override_control && !ll_in.yield_to_finish_stop) {
+        linear_speed = ll_dec.speed;
+        yaw_rate = ll_dec.yaw;
+        publish_stop_cmd = ll_dec.publish_stop;
+        if (ll_dec.phase == LineLostPhase::SAFETY_ABORT) {
+          current_state = TrackState::LOST;
+          publish_avoid_cmd = false;
+        }
+      }
+    }
+  }
+
+  // ============================================================
   // 最终安全锁：黄色停车拥有最高优先级，任何后续控制都不能覆盖
   // ============================================================
   if (permanent_stop_ ||
@@ -3553,6 +3666,8 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
   g_curve_assist.far_valid = far_valid;
   g_curve_assist.near_error = near_error;
   g_curve_assist.far_error = far_error;
+  result.near_error = near_error;
+  result.far_error = far_error;
   g_curve_assist.curve_level = 0.0;
 
   if (near_valid) {
