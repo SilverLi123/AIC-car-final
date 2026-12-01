@@ -428,6 +428,77 @@ void test_ntp_odom_jump_and_float32_freeze_does_not_stall_rear_clear()
   std::cout << "[PASS] test_ntp_odom_jump_and_float32_freeze_does_not_stall_rear_clear\n";
 }
 
+void test_v5_blocked_reversal_and_no_rear_hold_relock()
+{
+  // Part A: Reproduces V5 21.03s (x=0.37m, y=0.18m, lg=0.26m -> opp=+0.07, rg=0.13m -> cur=-0.06).
+  // Car should reverse cleanly at x=0.37m without waiting until 0.27m.
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundConeAvoidance gca;
+  gca.set_homography(gh);
+  GroundConeConfig cfg = make_ring_cfg();
+  cfg.tight_gap_speed_mps = 0.34;
+  gca.set_config(cfg);
+
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  // Lock initial cone on right side temporarily (right gap wider far out)
+  ground_to_pixel(gh, 0.42, 0.02, &u_c, &v_c);
+  ground_to_pixel(gh, 0.42, 0.18, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.42, -0.30, &u_r, &v_tmp);
+
+  GroundConeInput in;
+  in.now_sec = 20.6;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.cone_left_u = u_c - 6.0;
+  in.cone_right_u = u_c + 6.0;
+  in.road_edges_valid = true;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  in.road_left_bounded = true;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.odom_x_m = 0.0;
+  in.odom_y_m = 0.0;
+  in.odom_yaw_rad = 0.0;
+  in.odom_speed_mps = 0.42;
+  in.nominal_speed_mps = 0.42;
+  in.nominal_yaw_rps = 0.46;
+  in.line_target_valid = true;
+  in.line_target_u = 340.5 - 60.0;
+  const GroundConeDecision init_lock = gca.step(in);
+  assert(init_lock.phase == GroundConePhase::LOCKED && init_lock.side == -1);
+
+  // Now road turns left ahead so at x=0.37m left_gap ~ 0.26m (+0.07) vs right_gap ~ 0.13m (-0.06):
+  in.now_sec = 20.68;
+  in.odom_x_m = 0.16;
+  ground_to_pixel(gh, 0.21, 0.14, &u_c, &v_c);
+  ground_to_pixel(gh, 0.21, 0.46, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.21, -0.05, &u_r, &v_tmp);
+  in.cone_u = u_c;
+  in.cone_v = v_c;
+  in.road_left_u = u_l;
+  in.road_right_u = u_r;
+  const GroundConeDecision rev = gca.step(in);
+  assert(rev.phase == GroundConePhase::LOCKED && rev.side == 1);
+
+  // Part B: Reproduces V5 12.49s: once cone moves behind front bumper (x <= 0.145m),
+  // a brief re-glimpse must stay in REAR_CLEAR_HOLD, not re-lock tight_gap v=0.28.
+  in.now_sec = 21.10;
+  in.odom_x_m = 0.50;  // cone_x ~ 0.08m (behind front bumper)
+  in.cone_seen = false;
+  const GroundConeDecision hold1 = gca.step(in);
+  assert(hold1.phase == GroundConePhase::REAR_CLEAR_HOLD);
+  in.now_sec = 21.14;
+  in.cone_seen = true;
+  in.cone_u = u_c;
+  in.cone_v = 475.0;  // bottom-edge pixel glimpse
+  const GroundConeDecision hold2 = gca.step(in);
+  assert(hold2.phase == GroundConePhase::REAR_CLEAR_HOLD ||
+         hold2.phase == GroundConePhase::RECOVERING);
+  std::cout << "[PASS] test_v5_blocked_reversal_and_no_rear_hold_relock\n";
+}
+
 }  // namespace
 
 int main()
@@ -439,6 +510,7 @@ int main()
   test_inner_curve_left_nominal_does_not_drag_into_cone_or_bypass_lat_cap();
   test_outer_left_cone_in_sharp_right_curve_preserves_right_turn_yaw();
   test_ntp_odom_jump_and_float32_freeze_does_not_stall_rear_clear();
-  std::cout << "ALL 7 GROUND CONE AVOIDANCE TESTS PASSED.\n";
+  test_v5_blocked_reversal_and_no_rear_hold_relock();
+  std::cout << "ALL 8 GROUND CONE AVOIDANCE TESTS PASSED.\n";
   return 0;
 }

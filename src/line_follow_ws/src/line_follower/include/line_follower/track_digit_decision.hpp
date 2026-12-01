@@ -188,6 +188,51 @@ inline TrackEval pick_winning_track(const std::vector<TrackEval> & credible)
     });
 }
 
+inline bool is_pair_early_ready(
+  const std::vector<TrackEval> & candidates,
+  double max_y_gap = 0.05,
+  double min_x_sep = 0.16)
+{
+  if (candidates.size() < 2) {
+    return false;
+  }
+  double min_cy = 1.0;
+  double max_cy = 0.0;
+  double min_cx = 1.0;
+  double max_cx = 0.0;
+  for (const auto & ev : candidates) {
+    min_cy = std::min(min_cy, ev.cy);
+    max_cy = std::max(max_cy, ev.cy);
+    min_cx = std::min(min_cx, ev.cx);
+    max_cx = std::max(max_cx, ev.cx);
+  }
+  return (max_cy - min_cy) <= max_y_gap && (max_cx - min_cx) >= min_x_sep;
+}
+
+inline bool compute_live_target_turn_yaw(
+  double live_cx,
+  double ref_x,
+  double turn_direction_sign,
+  double yaw_gain,
+  double max_yaw_rate,
+  double active_turn_dir,
+  double * out_yaw)
+{
+  if (!out_yaw) {
+    return false;
+  }
+  const double x_diff = live_cx - ref_x;
+  const double raw_yaw = turn_direction_sign * x_diff * yaw_gain;
+  // Once the tracked digit reaches center (or sweeps slightly past center under car rotation),
+  // hold straight instead of reversing or continuing to overturn off the digit.
+  if (std::abs(x_diff) <= 0.06 || raw_yaw * active_turn_dir <= 0.0) {
+    *out_yaw = 0.0;
+    return true;
+  }
+  *out_yaw = std::clamp(raw_yaw, -max_yaw_rate, max_yaw_rate);
+  return false;
+}
+
 }  // namespace line_follower
 
 #endif  // LINE_FOLLOWER_TRACK_DIGIT_DECISION_HPP_

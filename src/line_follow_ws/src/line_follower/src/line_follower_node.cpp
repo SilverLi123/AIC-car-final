@@ -27,6 +27,9 @@ struct CurveAssistRuntime
   double near_error{0.0};
   double far_error{0.0};
   double curve_level{0.0};
+  bool speed_slew_initialized{false};
+  double last_speed_cmd{0.0};
+  rclcpp::Time last_speed_time{0, 0, RCL_ROS_TIME};
 };
 
 CurveAssistRuntime g_curve_assist;
@@ -258,6 +261,8 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("reverse_curve_speed", 0.16);
   this->declare_parameter("sharp_curve_threshold", 0.50);
   this->declare_parameter("sharp_curve_speed", 0.20);
+  this->declare_parameter("enable_smooth_curve_speed", false);
+  this->declare_parameter("curve_speed_slew_rate", 1.6);
   // 岔路实验专用转向预瞄；默认关闭，未设置时保留旧控制行为。
   this->declare_parameter("enable_curve_preview_steering", false);
   this->declare_parameter("curve_preview_max_far_weight", 0.45);
@@ -1444,6 +1449,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     linear_speed = 0.0;
     yaw_rate = 0.0;
     publish_stop_cmd = true;
+    prev_err_valid_ = false;
+    filtered_d_err_ = 0.0;
+    g_curve_assist.speed_slew_initialized = false;
   } else {
     if (yellow_line_stop_active_ &&
         since_yellow_detection >= yellow_stop_duration_)
@@ -1512,18 +1520,53 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         const double sharp_curve_speed = post_y_curve_active ?
           post_yellow_sharp_curve_speed_ :
           std::max(0.0, this->get_parameter("sharp_curve_speed").as_double());
+        const bool smooth_curve_speed =
+          this->get_parameter("enable_smooth_curve_speed").as_bool();
 
-        if (g_curve_assist.reverse_curve_active) {
+        if (smooth_curve_speed && sharp_curve_threshold > 0.05) {
+          const double floor_speed = g_curve_assist.reverse_curve_active ?
+            std::min(reverse_curve_speed, sharp_curve_speed) : sharp_curve_speed;
+          const double taper_start = 0.55 * sharp_curve_threshold;
+          const double t = clamp(
+            (g_curve_assist.curve_level - taper_start) /
+              std::max(0.04, sharp_curve_threshold - taper_start),
+            0.0, 1.0);
+          const double s_blend = 0.5 * (1.0 - std::cos(3.14159265358979323846 * t));
+          const double cap_speed =
+            target_speed_ + s_blend * (floor_speed - target_speed_);
+          speed_cmd = std::min(speed_cmd, std::max(min_speed_, cap_speed));
+        } else if (g_curve_assist.reverse_curve_active) {
           speed_cmd = std::min(speed_cmd, std::min(reverse_curve_speed, sharp_curve_speed));
         } else if (g_curve_assist.curve_level >= sharp_curve_threshold) {
           speed_cmd = std::min(speed_cmd, sharp_curve_speed);
         }
       }
 
+      if (this->get_parameter("enable_smooth_curve_speed").as_bool()) {
+        const double slew = std::max(
+          0.3, this->get_parameter("curve_speed_slew_rate").as_double());
+        if (g_curve_assist.speed_slew_initialized) {
+          const double dt = clamp((now - g_curve_assist.last_speed_time).seconds(), 0.005, 0.15);
+          const double max_up = slew * dt;
+          const double max_down = 1.4 * slew * dt;
+          speed_cmd = clamp(
+            speed_cmd,
+            g_curve_assist.last_speed_cmd - max_down,
+            g_curve_assist.last_speed_cmd + max_up);
+        }
+        g_curve_assist.last_speed_cmd = speed_cmd;
+        g_curve_assist.last_speed_time = now;
+        g_curve_assist.speed_slew_initialized = true;
+      } else {
+        g_curve_assist.speed_slew_initialized = false;
+      }
+
       linear_speed = speed_cmd;
       yaw_rate = yaw_cmd;
     } else {
       prev_err_valid_ = false;
+      filtered_d_err_ = 0.0;
+      g_curve_assist.speed_slew_initialized = false;
       const double since_detection =
         (now - last_detection_time_).seconds();
 
@@ -2099,9 +2142,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         yaw_rate = gc_dec.yaw;
         current_state = TrackState::TRACKING;
         publish_avoid_cmd = true;
-      } else if (soft_red_active) {
+      } else if (soft_red_active || cone_entry_preview || publish_avoid_cmd) {
         // Active GroundConeAvoidance owns non-zone/non-line cones; do not let legacy soft-red
-        // override nominal line following when GroundCone deliberately ignores an outside/far cone.
+        // or cone_entry_preview override nominal line following when GroundCone lets nominal pass.
         linear_speed = pre_avoid_nominal_speed;
         yaw_rate = pre_avoid_nominal_yaw;
         publish_avoid_cmd = false;

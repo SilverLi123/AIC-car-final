@@ -714,7 +714,11 @@ public:
     }
 
     // 4) Rear-clear hold phase (cone already passed out of camera FOV, tail still passing cone).
-    if (side_ != 0 && !valid_cone_meas && cone_x < config_.front_overhang_m + 0.14) {
+    //    Once cone_x slips behind the front bumper (<= front_overhang - 0.01m), never re-lock
+    //    into tight_gap LOCKED on a single bottom-edge pixel glimpse of the same cone.
+    if (side_ != 0 && cone_x < config_.front_overhang_m + 0.14 &&
+        (!valid_cone_meas || cone_x <= config_.front_overhang_m - 0.01))
+    {
       const double safe_lat = config_.vehicle_half_width_m + cone_radius_m_ + 0.012;
       const double lat_clearance = (side_ > 0) ? (0.0 - cone_y) : (cone_y - 0.0);
       if (in.odom_valid && cone_x <= 0.02 && lat_clearance >= safe_lat + 0.018 &&
@@ -852,7 +856,7 @@ public:
       const double opp_margin = (chosen_side > 0) ? right_margin : left_margin;
       const bool blocked_reversal =
         (cone_x >= config_.front_overhang_m + 0.05) &&
-        (cur_margin < -0.05) && (opp_margin > 0.06) && (opp_margin > cur_margin + 0.18);
+        (cur_margin < -0.04) && (opp_margin > 0.04) && (opp_margin > cur_margin + 0.10);
       if (cone_x > 0.50 + config_.front_overhang_m || blocked_reversal) {
         if (chosen_side > 0 && ((left_gap < 0.10 && right_gap > 0.28) || blocked_reversal)) {
           chosen_side = -1;

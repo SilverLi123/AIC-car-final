@@ -88,6 +88,8 @@ public:
     use_image_center_ref_ = this->declare_parameter<bool>("use_image_center_ref", false);
     // 仅用于直道/车道内并排数字的闭环居中压数字实验；默认关闭，避免干扰正常开环转向。
     enable_inlane_centering_ = this->declare_parameter<bool>("enable_inlane_centering", false);
+    enable_pair_early_commit_ = this->declare_parameter<bool>("enable_pair_early_commit", false);
+    enable_turn_target_tracking_ = this->declare_parameter<bool>("enable_turn_target_tracking", false);
     pair_early_margin_ = std::clamp(this->declare_parameter<double>("pair_early_margin", 0.070), 0.0, 0.14);
     inlane_yaw_gain_ = std::clamp(this->declare_parameter<double>("inlane_yaw_gain", 3.60), 0.5, 6.0);
     inlane_turn_linear_ = std::clamp(this->declare_parameter<double>("inlane_turn_linear", 0.22), 0.08, 0.35);
@@ -275,6 +277,8 @@ private:
       turning_ = false;
       inlane_centering_active_ = false;
       inlane_rollover_active_ = false;
+      target_tracking_active_ = false;
+      target_tracking_centered_ = false;
       yellow_stopped_ = false;
       turn_cooldown_until_ = this->now();
     }
@@ -307,6 +311,8 @@ private:
       turning_ = false;
       inlane_centering_active_ = false;
       inlane_rollover_active_ = false;
+      target_tracking_active_ = false;
+      target_tracking_centered_ = false;
       turn_cooldown_until_ = this->now();
     } else if (s == "tracking") {
       if (yellow_stopped_) {
@@ -364,6 +370,61 @@ private:
       return;
     }
     if (turning_) {
+      if (!inlane_centering_active_ && target_tracking_active_ && !target_tracking_centered_ &&
+          now < turning_end_time_)
+      {
+        const double fw = det_frame_width_ > 0 ? static_cast<double>(det_frame_width_) : 640.0;
+        const double fh = det_frame_height_ > 0 ? static_cast<double>(det_frame_height_) : 480.0;
+        double best_dist = 0.16;
+        double live_cx = -1.0;
+        double live_cy = 0.0;
+        for (const auto & target : msg->targets) {
+          for (const auto & roi : target.rois) {
+            if (roi.rect.width <= 0 || roi.rect.height <= 0 || roi.confidence < conf_threshold_) {
+              continue;
+            }
+            if (parse_digit_label(roi.type) <= 0) {
+              continue;
+            }
+            const double cx = std::clamp(
+              (static_cast<double>(roi.rect.x_offset) + static_cast<double>(roi.rect.width) * 0.5) / fw,
+              0.0, 1.0);
+            const double cy = std::clamp(
+              (static_cast<double>(roi.rect.y_offset) + static_cast<double>(roi.rect.height) * 0.5) / fh,
+              0.0, 1.0);
+            if (cy < active_target_cy_ - 0.04 || cy > 0.94) {
+              continue;
+            }
+            const double dist = std::hypot(cx - active_target_cx_, cy - active_target_cy_);
+            if (dist < best_dist) {
+              best_dist = dist;
+              live_cx = cx;
+              live_cy = cy;
+            }
+          }
+        }
+        if (live_cx >= 0.0) {
+          active_target_cx_ = live_cx;
+          active_target_cy_ = std::max(active_target_cy_, live_cy);
+          active_target_last_seen_ = now;
+          const double ref_x = use_image_center_ref_ ? 0.50 : last_centroid_norm_x_;
+          double live_yaw = turning_cmd_.angular.z;
+          const bool centered = line_follower::compute_live_target_turn_yaw(
+            live_cx, ref_x, turn_direction_sign_, yaw_gain_, max_yaw_rate_,
+            active_turn_dir_, &live_yaw);
+          turning_cmd_.angular.z = live_yaw;
+          if (centered) {
+            target_tracking_centered_ = true;
+            const auto roll_end = now + rclcpp::Duration::from_seconds(0.16);
+            if (roll_end < turning_end_time_) {
+              turning_end_time_ = roll_end;
+              turn_cooldown_until_ = turning_end_time_ + rclcpp::Duration::from_seconds(turn_cooldown_);
+            }
+          }
+          cmd_pub_->publish(turning_cmd_);
+        }
+        return;
+      }
       // 仅对车道内并排数字启用闭环居中 + 滚压直行（岔口 border-early 保持原版开环不变）
       if (inlane_centering_active_ && now < turning_end_time_) {
         const double fw = det_frame_width_ > 0 ? static_cast<double>(det_frame_width_) : 640.0;
@@ -606,12 +667,13 @@ private:
       }
 
       // 车道内并排双数字提前对中候选：非边缘目标、高共识 (>=4帧 & 占比>=0.70)、进入提前触发带
-      if (enable_inlane_centering_ && !ev.border_ready &&
+      if ((enable_inlane_centering_ || enable_pair_early_commit_) && !ev.border_ready &&
           ev.label_count >= std::max(4, min_winner_count_) &&
           ev.share >= 0.70 &&
           ev.cy >= (y_ref - pair_early_margin_) &&
           ev.cy <= (y_ref + cross_below_margin_) &&
-          tr.first_cy <= y_ref + 0.08)
+          tr.first_cy <= y_ref + 0.08 &&
+          (!enable_pair_early_commit_ || (tr.max_cy - tr.first_cy) >= 0.015))
       {
         pair_early_candidates.push_back(ev);
       }
@@ -649,18 +711,14 @@ private:
       return;
     }
 
-    if (ready.empty() && pair_early_candidates.size() >= 2) {
-      double min_cy = 1.0;
+    if (ready.empty() && line_follower::is_pair_early_ready(pair_early_candidates)) {
       double max_cy = 0.0;
       for (const auto & ev : pair_early_candidates) {
-        min_cy = std::min(min_cy, ev.cy);
         max_cy = std::max(max_cy, ev.cy);
       }
-      if ((max_cy - min_cy) <= 0.05) {
-        ready = pair_early_candidates;
-        max_ready_y = max_cy;
-        has_approaching_other = false;
-      }
+      ready = pair_early_candidates;
+      max_ready_y = max_cy;
+      has_approaching_other = false;
     }
 
     if (ready.empty()) {
@@ -748,6 +806,8 @@ private:
     turning_ = true;
     inlane_centering_active_ = use_inlane_centering;
     inlane_rollover_active_ = false;
+    target_tracking_active_ = !use_inlane_centering && enable_turn_target_tracking_;
+    target_tracking_centered_ = false;
     active_target_cx_ = winner.cx;
     active_target_cy_ = winner.cy;
     active_target_last_seen_ = now;
@@ -937,6 +997,8 @@ private:
       turning_ = false;
       inlane_centering_active_ = false;
       inlane_rollover_active_ = false;
+      target_tracking_active_ = false;
+      target_tracking_centered_ = false;
       return;
     }
     cmd_pub_->publish(turning_cmd_);
@@ -978,6 +1040,8 @@ private:
   bool enable_digit_centering_{true};
   bool use_image_center_ref_{false};
   bool enable_inlane_centering_{false};
+  bool enable_pair_early_commit_{false};
+  bool enable_turn_target_tracking_{false};
   double pair_early_margin_{0.070};
   double inlane_yaw_gain_{3.60};
   double inlane_turn_linear_{0.22};
@@ -992,6 +1056,8 @@ private:
   bool turning_{false};
   bool inlane_centering_active_{false};
   bool inlane_rollover_active_{false};
+  bool target_tracking_active_{false};
+  bool target_tracking_centered_{false};
   double active_target_cx_{0.5};
   double active_target_cy_{0.5};
   rclcpp::Time active_target_last_seen_{0, 0, RCL_ROS_TIME};

@@ -174,6 +174,37 @@ void test_post_yellow_stationary_pair1_waits_for_counterpart_8()
   std::cout << "[PASS] test_post_yellow_stationary_pair1_waits_for_counterpart_8\n";
 }
 
+void test_v5_pair3_early_commit_and_pair2_sweep_to_center()
+{
+  // Pair 3 (6 left @ 0.47, 8 right @ 0.80): both solidly tracked by cy=0.61..0.62 -> early pair ready
+  const Track tr6 = make_track({
+    {6, 0.90, 0.46, 0.56}, {6, 0.91, 0.46, 0.57}, {6, 0.92, 0.47, 0.58},
+    {6, 0.92, 0.47, 0.60}, {6, 0.91, 0.47, 0.61}
+  }, 10);
+  const Track tr8 = make_track({
+    {8, 0.90, 0.74, 0.57}, {8, 0.91, 0.76, 0.59}, {8, 0.92, 0.78, 0.60},
+    {8, 0.91, 0.80, 0.61}, {8, 0.92, 0.82, 0.64}
+  }, 10);
+  const TrackEval ev6 = evaluate_digit_track(tr6, 0.67, 0.03, 0.14, 0.16, 0.09, 0.02, 3, 0.55);
+  const TrackEval ev8 = evaluate_digit_track(tr8, 0.67, 0.03, 0.14, 0.16, 0.09, 0.02, 3, 0.55);
+  assert(ev6.cy >= 0.67 - 0.06 - 1e-6 && ev8.cy >= 0.67 - 0.06 - 1e-6);
+  assert(line_follower::is_pair_early_ready({ev6, ev8}));
+  const TrackEval win = pick_winning_track({ev6, ev8});
+  assert(win.digit == 8 && win.cx > 0.75);
+
+  // Pair 2 live tracking: '7' starts right (0.78 -> yaw=-0.70 right), sweeps into center (0.55)
+  // -> must zero yaw and stop turning instead of overturning off '7' to the right!
+  double yaw = 0.0;
+  bool centered = line_follower::compute_live_target_turn_yaw(0.70, 0.50, -1.0, 2.50, 1.45, -1.0, &yaw);
+  assert(!centered && yaw < -0.40);
+  centered = line_follower::compute_live_target_turn_yaw(0.55, 0.50, -1.0, 2.50, 1.45, -1.0, &yaw);
+  assert(centered && std::abs(yaw) < 1e-9);
+  // Swept slightly past center (0.46) must clamp to 0, never flip positive (+left)
+  centered = line_follower::compute_live_target_turn_yaw(0.46, 0.50, -1.0, 2.50, 1.45, -1.0, &yaw);
+  assert(centered && std::abs(yaw) < 1e-9);
+  std::cout << "[PASS] test_v5_pair3_early_commit_and_pair2_sweep_to_center\n";
+}
+
 }  // namespace
 
 int main()
@@ -183,6 +214,7 @@ int main()
   test_tied_8_without_flip_prefers_higher_weighted_conf();
   test_higher_digit_always_beats_lower_digit();
   test_post_yellow_stationary_pair1_waits_for_counterpart_8();
-  std::cout << "ALL 5 TRACK DIGIT DECISION TESTS PASSED.\n";
+  test_v5_pair3_early_commit_and_pair2_sweep_to_center();
+  std::cout << "ALL 6 TRACK DIGIT DECISION TESTS PASSED.\n";
   return 0;
 }
