@@ -883,7 +883,7 @@ private:
     for (const auto & tr : tracks_) {
       const double d = std::hypot(tr.cx - winner.cx, tr.cy - winner.cy);
       if (d < best_win_dist && tr.obs.size() >= 2U) {
-        const double dt_obs = (tr.obs.back().t - tr.obs.front().t).seconds();
+        const double dt_obs = (tr.obs.back().stamp - tr.obs.front().stamp).seconds();
         if (dt_obs >= 0.03) {
           winner_cx_rate = std::clamp((tr.obs.back().cx - tr.obs.front().cx) / dt_obs, -1.8, 1.8);
           best_win_dist = d;
