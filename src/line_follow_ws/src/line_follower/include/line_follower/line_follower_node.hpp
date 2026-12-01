@@ -73,6 +73,7 @@ private:
   void start_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
   void detection_cmd_callback(const geometry_msgs::msg::Twist::SharedPtr msg);
+  void digit_slowdown_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void reverse_brake_timer_callback();
   void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr & msg);
 
@@ -334,6 +335,13 @@ private:
   double speed_gain_damping_{0.5};
   bool publish_debug_image_{true};
 
+  // Approach-digit slowdown (cooperative with detection_turn_controller)
+  std::string digit_slowdown_topic_{"line_follower/digit_slowdown"};
+  double digit_approach_speed_cap_{0.0};
+  double digit_slowdown_timeout_{0.25};
+  bool digit_slowdown_active_{false};
+  rclcpp::Time digit_slowdown_time_;
+
   // Curve-preview slew state
   bool curve_preview_yaw_initialized_{false};
   double curve_preview_last_yaw_rate_{0.0};
@@ -377,6 +385,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr start_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr det_cmd_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr digit_slowdown_sub_;
   rclcpp::TimerBase::SharedPtr reverse_brake_timer_;
 
   image_transport::Publisher debug_pub_;

@@ -92,10 +92,22 @@ public:
     enable_turn_target_tracking_ = this->declare_parameter<bool>("enable_turn_target_tracking", false);
     pair_early_margin_ = std::clamp(this->declare_parameter<double>("pair_early_margin", 0.070), 0.0, 0.14);
     inlane_yaw_gain_ = std::clamp(this->declare_parameter<double>("inlane_yaw_gain", 3.60), 0.5, 6.0);
-    inlane_turn_linear_ = std::clamp(this->declare_parameter<double>("inlane_turn_linear", 0.22), 0.08, 0.35);
+    inlane_max_yaw_rate_ =
+      std::clamp(this->declare_parameter<double>("inlane_max_yaw_rate", 0.0), 0.0, 2.0);
+    inlane_turn_linear_ = std::clamp(this->declare_parameter<double>("inlane_turn_linear", 0.22), 0.08, 0.40);
     inlane_turn_duration_ = std::clamp(this->declare_parameter<double>("inlane_turn_duration", 1.75), 0.5, 3.0);
     inlane_rollover_hold_ = std::clamp(this->declare_parameter<double>("inlane_rollover_hold", 0.95), 0.2, 1.8);
-    inlane_edge_guard_ = std::clamp(this->declare_parameter<double>("inlane_edge_guard", 0.28), 0.15, 0.45);
+    inlane_edge_guard_ = std::clamp(this->declare_parameter<double>("inlane_edge_guard", 0.28), 0.10, 0.45);
+    inlane_min_sec_after_yellow_ =
+      std::clamp(this->declare_parameter<double>("inlane_min_sec_after_yellow", 0.0), 0.0, 10.0);
+    fork_split_max_sec_after_yellow_ =
+      std::clamp(this->declare_parameter<double>("fork_split_max_sec_after_yellow", 0.0), 0.0, 10.0);
+    fork_right_min_yaw_ =
+      std::clamp(this->declare_parameter<double>("fork_right_min_yaw", 0.0), 0.0, 2.0);
+    digit_slowdown_topic_ = this->declare_parameter<std::string>(
+      "digit_slowdown_topic", "line_follower/digit_slowdown");
+    digit_slowdown_min_y_ =
+      std::clamp(this->declare_parameter<double>("digit_slowdown_min_y", 0.44), 0.20, 0.80);
     require_start_signal_ = this->declare_parameter<bool>("require_start_signal", true);
     enable_ring_digit_pass_ = this->declare_parameter<bool>("enable_ring_digit_pass", false);
     if (enable_ring_digit_pass_) {
@@ -112,6 +124,7 @@ public:
     last_centroid_time_ = now - rclcpp::Duration::from_seconds(10.0);
     hold_start_time_ = now;
     active_target_last_seen_ = now;
+    last_yellow_resume_time_ = now;
 
     detection_sub_ = this->create_subscription<ai_msgs::msg::PerceptionTargets>(
       detection_topic_, rclcpp::QoS(10).best_effort(),
@@ -130,6 +143,9 @@ public:
       std::bind(&DetectionTurnController::start_callback, this, std::placeholders::_1));
 
     cmd_pub_ = this->create_publisher<geometry_msgs::msg::Twist>(cmd_vel_topic_, 10);
+    if (!digit_slowdown_topic_.empty()) {
+      digit_slowdown_pub_ = this->create_publisher<std_msgs::msg::Bool>(digit_slowdown_topic_, 10);
+    }
 
     publish_timer_ = this->create_wall_timer(
       std::chrono::milliseconds(50), std::bind(&DetectionTurnController::on_timer, this));
@@ -260,6 +276,25 @@ private:
     hold_active_ = false;
   }
 
+  void publish_digit_slowdown(bool active)
+  {
+    if (!digit_slowdown_pub_) {
+      digit_slowdown_active_ = false;
+      return;
+    }
+    if (active) {
+      std_msgs::msg::Bool msg;
+      msg.data = true;
+      digit_slowdown_pub_->publish(msg);
+      digit_slowdown_active_ = true;
+    } else if (digit_slowdown_active_) {
+      std_msgs::msg::Bool msg;
+      msg.data = false;
+      digit_slowdown_pub_->publish(msg);
+      digit_slowdown_active_ = false;
+    }
+  }
+
   void start_callback(const std_msgs::msg::Bool::SharedPtr msg)
   {
     if (!msg) {
@@ -280,7 +315,9 @@ private:
       target_tracking_active_ = false;
       target_tracking_centered_ = false;
       yellow_stopped_ = false;
+      has_yellow_resume_ = false;
       turn_cooldown_until_ = this->now();
+      publish_digit_slowdown(false);
     }
   }
 
@@ -314,9 +351,12 @@ private:
       target_tracking_active_ = false;
       target_tracking_centered_ = false;
       turn_cooldown_until_ = this->now();
+      publish_digit_slowdown(false);
     } else if (s == "tracking") {
       if (yellow_stopped_) {
         yellow_stopped_ = false;
+        last_yellow_resume_time_ = this->now();
+        has_yellow_resume_ = true;
         clear_tracks();
       }
     }
@@ -348,6 +388,7 @@ private:
 
     if ((require_start_signal_ && !start_enabled_) || yellow_stopped_) {
       clear_tracks();
+      publish_digit_slowdown(false);
       return;
     }
 
@@ -370,6 +411,7 @@ private:
       return;
     }
     if (turning_) {
+      publish_digit_slowdown(false);
       if (!inlane_centering_active_ && target_tracking_active_ &&
           now < turning_end_time_)
       {
@@ -521,8 +563,10 @@ private:
               live_cx, live_cy, inlane_rollover_hold_);
             return;
           }
+          const double eff_inlane_max =
+            (inlane_max_yaw_rate_ > 0.0) ? std::min(max_yaw_rate_, inlane_max_yaw_rate_) : max_yaw_rate_;
           turning_cmd_.angular.z = std::clamp(
-            turn_direction_sign_ * err_center * inlane_yaw_gain_, -max_yaw_rate_, max_yaw_rate_);
+            turn_direction_sign_ * err_center * inlane_yaw_gain_, -eff_inlane_max, eff_inlane_max);
           cmd_pub_->publish(turning_cmd_);
         } else if ((active_target_cy_ >= 0.76 && (now - active_target_last_seen_).seconds() >= 0.09) ||
                    (now - active_target_last_seen_).seconds() >= 0.18)
@@ -547,12 +591,14 @@ private:
       return;
     }
     if (now < turn_cooldown_until_) {
+      publish_digit_slowdown(false);
       return;
     }
 
     const bool centroid_valid =
       (now - last_centroid_time_).seconds() <= centroid_timeout_;
     if (!centroid_valid) {
+      publish_digit_slowdown(false);
       return;
     }
 
@@ -569,6 +615,7 @@ private:
     const double frame_h = det_frame_height_ > 0 ? static_cast<double>(det_frame_height_) : 480.0;
 
     // 空间最近邻关联：将本帧检测挂载到已有物理数字轨迹或新建轨迹
+    bool any_digit_for_slowdown = false;
     std::vector<bool> track_used(tracks_.size(), false);
     for (const auto & target : msg->targets) {
       for (const auto & roi : target.rois) {
@@ -585,6 +632,9 @@ private:
         const double cy = std::clamp(
           (static_cast<double>(roi.rect.y_offset) + static_cast<double>(roi.rect.height) * 0.5) / frame_h,
           0.0, 1.0);
+        if (cy >= digit_slowdown_min_y_ && cy <= 0.90) {
+          any_digit_for_slowdown = true;
+        }
         if (cy < min_track_y_) {
           continue;
         }
@@ -633,6 +683,7 @@ private:
         }
       }
     }
+    publish_digit_slowdown(any_digit_for_slowdown);
 
     if (tracks_.empty()) {
       hold_active_ = false;
@@ -642,8 +693,16 @@ private:
     const double y_ref = std::clamp(last_centroid_norm_y_ + trigger_y_offset_, 0.20, 0.92);
     const double eff_y_tol = std::max(0.025, y_align_tolerance_);
 
+    const double sec_since_yellow_now =
+      has_yellow_resume_ ? (now - last_yellow_resume_time_).seconds() : 1e9;
+    const bool allow_inlane_now =
+      (inlane_min_sec_after_yellow_ <= 0.0) ||
+      !has_yellow_resume_ ||
+      (sec_since_yellow_now >= inlane_min_sec_after_yellow_);
+
     std::vector<TrackEval> ready;
     std::vector<ring_digit::Candidate> ring_candidates;
+    std::vector<TrackEval> approaching_evals;
     std::vector<TrackEval> pair_early_candidates;
     std::vector<const DigitTrack *> unready_tracks;
     bool has_approaching_other = false;
@@ -682,11 +741,13 @@ private:
         unready_tracks.push_back(&tr);
         if (ev.approaching) {
           has_approaching_other = true;
+          approaching_evals.push_back(ev);
         }
       }
 
       // 车道内并排双数字提前对中候选：非边缘目标、高共识 (>=4帧 & 占比>=0.70)、进入提前触发带
-      if ((enable_inlane_centering_ || enable_pair_early_commit_) && !ev.border_ready &&
+      if (((enable_inlane_centering_ && allow_inlane_now) || enable_pair_early_commit_) &&
+          !ev.border_ready &&
           ev.label_count >= std::max(4, min_winner_count_) &&
           ev.share >= 0.70 &&
           ev.cy >= (y_ref - pair_early_margin_) &&
@@ -730,6 +791,7 @@ private:
       return;
     }
 
+    bool used_pair_early = false;
     if (ready.empty() && line_follower::is_pair_early_ready(pair_early_candidates)) {
       double max_cy = 0.0;
       for (const auto & ev : pair_early_candidates) {
@@ -738,6 +800,7 @@ private:
       ready = pair_early_candidates;
       max_ready_y = max_cy;
       has_approaching_other = false;
+      used_pair_early = true;
     }
 
     if (ready.empty()) {
@@ -758,6 +821,15 @@ private:
       }
     }
 
+    // 防止边缘数字触发 border_ready 时单方面排除已并排接近的同高度数字（确保双数字同台比拼）
+    if (!used_pair_early && !approaching_evals.empty()) {
+      for (const auto & ev : approaching_evals) {
+        if (std::abs(ev.cy - max_ready_y) <= 0.10) {
+          ready.push_back(ev);
+        }
+      }
+    }
+
     // 过滤低共识/低置信度噪声轨迹（防止单帧误检或反光抖动误触发转向）
     std::vector<TrackEval> credible;
     for (const auto & ev : ready) {
@@ -766,7 +838,7 @@ private:
       {
         credible.push_back(ev);
       } else if (ev.border_ready && ev.max_conf >= std::max(0.60, min_winner_conf_) &&
-                 ev.share >= 0.45)
+                 ev.share >= 0.55)
       {
         // 宽岔口边缘快速滑出目标允许高置信度放行
         credible.push_back(ev);
@@ -778,15 +850,21 @@ private:
 
     const auto winner = line_follower::pick_winning_track(credible);
 
-    // 若胜出数字基本就在当前车头正前方（|x_diff| < min_turn_x_diff_），不抢占巡线通道。
+    // 若胜出数字基本就在当前车头正前方（|x_diff| < eff_min_turn_x），不抢占巡线通道。
+    const bool in_fork_split_now =
+      (fork_split_max_sec_after_yellow_ > 0.0) &&
+      has_yellow_resume_ &&
+      (sec_since_yellow_now < fork_split_max_sec_after_yellow_);
+    const double eff_min_turn_x =
+      (in_fork_split_now && fork_right_min_yaw_ > 0.0) ? std::max(min_turn_x_diff_, 0.12) : min_turn_x_diff_;
     const double win_x_diff = line_follower::compute_digit_turn_x_diff(
       winner.cx, last_centroid_norm_x_, use_image_center_ref_);
-    if (std::abs(win_x_diff) < min_turn_x_diff_) {
+    if (std::abs(win_x_diff) < eff_min_turn_x) {
       RCLCPP_INFO(
         get_logger(),
         "[digit skip] best:%d conf:%.2f share:%.2f |x_diff|=%.2f < %.2f (keep line follower)",
-        winner.digit, winner.max_conf, winner.share, std::abs(win_x_diff), min_turn_x_diff_);
-      turn_cooldown_until_ = now + rclcpp::Duration::from_seconds(0.35);
+        winner.digit, winner.max_conf, winner.share, std::abs(win_x_diff), eff_min_turn_x);
+      turn_cooldown_until_ = now + rclcpp::Duration::from_seconds(0.65);
       clear_tracks();
       return;
     }
@@ -797,8 +875,21 @@ private:
 
   void trigger_turn(const rclcpp::Time & now, const TrackEval & winner, double y_ref, int ready_count)
   {
+    publish_digit_slowdown(false);
+    const double sec_since_yellow =
+      has_yellow_resume_ ? (now - last_yellow_resume_time_).seconds() : 1e9;
+    const bool allow_inlane =
+      (inlane_min_sec_after_yellow_ <= 0.0) ||
+      !has_yellow_resume_ ||
+      (sec_since_yellow >= inlane_min_sec_after_yellow_);
+    const bool in_fork_split_window =
+      (fork_split_max_sec_after_yellow_ > 0.0) &&
+      has_yellow_resume_ &&
+      (sec_since_yellow < fork_split_max_sec_after_yellow_);
+
     const bool use_inlane_centering =
       enable_inlane_centering_ &&
+      allow_inlane &&
       !winner.border_ready &&
       (ready_count >= 2) &&
       (std::abs(winner.cx - 0.50) <= 0.28);
@@ -806,11 +897,18 @@ private:
     const double eff_gain = use_inlane_centering ? inlane_yaw_gain_ : yaw_gain_;
     const double eff_lin = use_inlane_centering ? inlane_turn_linear_ : turn_linear_;
     const double eff_dur = use_inlane_centering ? inlane_turn_duration_ : turn_duration_;
+    const double eff_max_yaw =
+      (use_inlane_centering && inlane_max_yaw_rate_ > 0.0) ? std::min(max_yaw_rate_, inlane_max_yaw_rate_) : max_yaw_rate_;
 
     const double x_diff = winner.cx - ref_x;
     const double y_diff = winner.cy - y_ref;
-    const double yaw = std::clamp(
-      turn_direction_sign_ * x_diff * eff_gain, -max_yaw_rate_, max_yaw_rate_);
+    double yaw = std::clamp(
+      turn_direction_sign_ * x_diff * eff_gain, -eff_max_yaw, eff_max_yaw);
+    if (!use_inlane_centering && in_fork_split_window && fork_right_min_yaw_ > 0.0 &&
+        yaw < 0.0 && x_diff >= 0.12)
+    {
+      yaw = std::clamp(std::min(yaw, -fork_right_min_yaw_), -max_yaw_rate_, max_yaw_rate_);
+    }
     if (std::abs(yaw) < 1e-4) {
       return;
     }
@@ -844,7 +942,8 @@ private:
       winner.digit, winner.max_conf, winner.share, x_diff, y_diff, eff_dur,
       cmd.linear.x, cmd.angular.z, ready_count,
       use_inlane_centering ? ", inlane-center" :
-      ((winner.border_ready && !winner.crossed) ? ", border-early" : ""));
+      (in_fork_split_window ? ", fork-split" :
+      ((winner.border_ready && !winner.crossed) ? ", border-early" : "")));
   }
 
   bool ring_odom_fresh(const rclcpp::Time & now) const
@@ -1022,6 +1121,20 @@ private:
       target_tracking_centered_ = false;
       return;
     }
+    if (inlane_centering_active_) {
+      const double lane_offset = last_centroid_norm_x_ - 0.50;
+      const bool near_edge_left = (active_turn_dir_ > 0.0 && lane_offset > inlane_edge_guard_);
+      const bool near_edge_right = (active_turn_dir_ < 0.0 && lane_offset < -inlane_edge_guard_);
+      if (near_edge_left || near_edge_right) {
+        turning_cmd_.angular.z = 0.0;
+        if (inlane_rollover_active_) {
+          turning_ = false;
+          inlane_centering_active_ = false;
+          inlane_rollover_active_ = false;
+          return;
+        }
+      }
+    }
     cmd_pub_->publish(turning_cmd_);
   }
 
@@ -1065,15 +1178,24 @@ private:
   bool enable_turn_target_tracking_{false};
   double pair_early_margin_{0.070};
   double inlane_yaw_gain_{3.60};
+  double inlane_max_yaw_rate_{0.0};
   double inlane_turn_linear_{0.22};
   double inlane_turn_duration_{1.75};
   double inlane_rollover_hold_{0.95};
   double inlane_edge_guard_{0.28};
+  double inlane_min_sec_after_yellow_{0.0};
+  double fork_split_max_sec_after_yellow_{0.0};
+  double fork_right_min_yaw_{0.0};
+  std::string digit_slowdown_topic_{"line_follower/digit_slowdown"};
+  double digit_slowdown_min_y_{0.44};
+  bool digit_slowdown_active_{false};
   bool require_start_signal_{true};
 
   // State
   bool start_enabled_{false};
   bool yellow_stopped_{false};
+  bool has_yellow_resume_{false};
+  rclcpp::Time last_yellow_resume_time_{0, 0, RCL_ROS_TIME};
   bool turning_{false};
   bool inlane_centering_active_{false};
   bool inlane_rollover_active_{false};
@@ -1129,6 +1251,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr state_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr start_sub_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr digit_slowdown_pub_;
   rclcpp::TimerBase::SharedPtr publish_timer_;
 };
 

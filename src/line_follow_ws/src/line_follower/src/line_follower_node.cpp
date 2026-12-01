@@ -108,6 +108,7 @@ LineFollowerNode::LineFollowerNode()
     cv::MORPH_RECT, cv::Size(kernel_size, kernel_size));
   last_detection_time_ = this->now();
   yellow_line_detection_time_ = this->now();
+  digit_slowdown_time_ = this->now();
   last_state_ = TrackState::LOST;
   yellow_line_stop_active_ = false;
   yellow_line_detection_count_ = 0;
@@ -398,6 +399,9 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("line_lost_yaw_hold_factor", 0.85);
   this->declare_parameter("speed_gain_damping", 0.5);
   this->declare_parameter("publish_debug_image", true);
+  this->declare_parameter("digit_slowdown_topic", "line_follower/digit_slowdown");
+  this->declare_parameter("digit_approach_speed_cap", 0.0);
+  this->declare_parameter("digit_slowdown_timeout", 0.25);
 
   image_topic_ = this->get_parameter("image_topic").as_string();
   cmd_vel_topic_ = this->get_parameter("cmd_vel_topic").as_string();
@@ -645,6 +649,11 @@ void LineFollowerNode::declare_parameters()
   line_lost_stop_time_ = this->get_parameter("line_lost_stop_time").as_double();
   speed_gain_damping_ = this->get_parameter("speed_gain_damping").as_double();
   publish_debug_image_ = this->get_parameter("publish_debug_image").as_bool();
+  digit_slowdown_topic_ = this->get_parameter("digit_slowdown_topic").as_string();
+  digit_approach_speed_cap_ = std::max(
+    0.0, this->get_parameter("digit_approach_speed_cap").as_double());
+  digit_slowdown_timeout_ = std::max(
+    0.05, this->get_parameter("digit_slowdown_timeout").as_double());
 }
 
 void LineFollowerNode::setup_interfaces()
@@ -687,6 +696,11 @@ void LineFollowerNode::setup_interfaces()
     det_cmd_sub_ = this->create_subscription<geometry_msgs::msg::Twist>(
       detection_cmd_topic_, rclcpp::QoS(10),
       std::bind(&LineFollowerNode::detection_cmd_callback, this, std::placeholders::_1));
+  }
+  if (!digit_slowdown_topic_.empty()) {
+    digit_slowdown_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+      digit_slowdown_topic_, rclcpp::QoS(10),
+      std::bind(&LineFollowerNode::digit_slowdown_callback, this, std::placeholders::_1));
   }
 
   if (reverse_brake_enabled_) {
@@ -758,6 +772,7 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     fork_map_last_arm_ = false;
     fork_map_last_log_dist_m_ = -1.0;
     det_right_pulse_active_ = false;
+    digit_slowdown_active_ = false;
     ground_cone_avoidance_.reset();
     ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
 
@@ -778,6 +793,7 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
 
   // 暂停后清空连续弯、避障锁存与微分历史，重新启动时由当前画面重新判断。
   if (!start_enabled_) {
+    digit_slowdown_active_ = false;
     pause_start_time_ = this->now();
     pause_time_valid_ = true;
     g_curve_assist = CurveAssistRuntime{};
@@ -876,6 +892,15 @@ void LineFollowerNode::detection_cmd_callback(const geometry_msgs::msg::Twist::S
     tjunction_narrow_frames_ = 0;
     tjunction_wall_confirm_ = 0;
   }
+}
+
+void LineFollowerNode::digit_slowdown_callback(const std_msgs::msg::Bool::SharedPtr msg)
+{
+  if (!msg) {
+    return;
+  }
+  digit_slowdown_active_ = msg->data;
+  digit_slowdown_time_ = this->now();
 }
 
 void LineFollowerNode::reverse_brake_timer_callback()
@@ -1339,6 +1364,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       // 仅由下方两层视觉终点检测（收口黑条 + 蓝底白字 END）触发 permanent_stop_。
       // yellow_line_detection_count_ 仅保留用于岔路 ┤ T-merge 解锁与日志统计。
       yellow_line_stop_active_ = true;
+      digit_slowdown_active_ = false;
 
       RCLCPP_INFO(
         this->get_logger(),
@@ -1846,6 +1872,18 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     odom_received_ && red_odom_age >= 0.0 && red_odom_age <= 0.25;
   const double red_v_eff = line_follower::compute_effective_speed(
     linear_speed, odom_linear_speed_, red_odom_fresh);
+
+  if (!yellow_stop_now && !tjunction_active_) {
+    const bool digit_slowdown_fresh =
+      digit_slowdown_active_ &&
+      ((now - digit_slowdown_time_).seconds() >= 0.0) &&
+      ((now - digit_slowdown_time_).seconds() <= digit_slowdown_timeout_);
+    if (digit_approach_speed_cap_ > 0.0 && digit_slowdown_fresh &&
+        linear_speed > digit_approach_speed_cap_)
+    {
+      linear_speed = digit_approach_speed_cap_;
+    }
+  }
 
   bool soft_cone_avoid_applied = false;
   const double pre_avoid_nominal_speed = linear_speed;
