@@ -29,7 +29,7 @@ inline int choose(const std::vector<Candidate> & candidates, double y_ref)
   };
   const auto pair_peer = [](const Candidate & c) {
     return (c.confident_votes >= 1 || c.total_votes >= 2) && c.share >= 0.50 &&
-           c.confidence >= 0.35 && c.cx >= 0.01 && c.cx <= 0.99;
+           c.confidence >= 0.35 && c.cx >= 0.04 && c.cx <= 0.96;
   };
   double nearest_pair = -1.0;
   int selected = -1;
@@ -69,8 +69,8 @@ inline int choose(const std::vector<Candidate> & candidates, double y_ref)
     double best_cy = -1.0;
     for (std::size_t i = 0; i < candidates.size(); ++i) {
       const auto & c = candidates[i];
-      if (c.digit >= 8 && c.confident_votes >= 5 && c.share >= 0.80 &&
-          c.confidence >= 0.75 && c.cy >= 0.62 && c.cx >= 0.15 && c.cx <= 0.85 &&
+      if (c.digit >= 8 && c.confident_votes >= 6 && c.share >= 0.85 &&
+          c.confidence >= 0.78 && c.cy >= 0.62 && c.cx >= 0.22 && c.cx <= 0.78 &&
           c.cy > best_cy)
       {
         best_cy = c.cy;

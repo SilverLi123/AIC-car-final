@@ -88,18 +88,31 @@ void test_ring_digit_early_d2_selection_and_guards()
   };
   assert(rd::choose(weak_winner, 0.58) == -1);
 
-  // Border peer at cx=0.02 paired with 8 at cx=0.27 should select 8.
+  // Border peer at cx=0.04 paired with 8 at cx=0.27 should select 8.
   std::vector<rd::Candidate> border_peer = {
-    {7, 0.02, 0.58, 0.49, 0.60, 2, 3},
+    {7, 0.04, 0.58, 0.49, 0.60, 2, 3},
     {8, 0.27, 0.55, 0.71, 0.80, 3, 4},
   };
   assert(rd::choose(border_peer, 0.62) == 1);
+
+  // Extreme-edge noise at cx=0.02 must be rejected.
+  std::vector<rd::Candidate> extreme_edge_peer = {
+    {7, 0.02, 0.58, 0.49, 0.60, 2, 3},
+    {8, 0.27, 0.55, 0.71, 0.80, 3, 4},
+  };
+  assert(rd::choose(extreme_edge_peer, 0.62) == -1);
 
   // Solo rock-solid 8 in-lane (peer occluded out of FOV) should select 8.
   std::vector<rd::Candidate> solo_8 = {
     {8, 0.26, 0.63, 0.85, 0.90, 6, 6},
   };
   assert(rd::choose(solo_8, 0.62) == 0);
+
+  // Edge solo 8 at cx=0.12 must NOT trigger solo fallback.
+  std::vector<rd::Candidate> edge_solo_8 = {
+    {8, 0.12, 0.63, 0.85, 0.90, 6, 6},
+  };
+  assert(rd::choose(edge_solo_8, 0.62) == -1);
 
   // Solo non-max digit (e.g., 6) must NOT trigger solo fallback.
   std::vector<rd::Candidate> solo_6 = {
