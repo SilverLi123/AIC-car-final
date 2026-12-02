@@ -33,7 +33,24 @@ struct CorridorSlice {
 
 struct GroundCorridor {
   static constexpr size_t kMaxSlices = 12U;
-  static constexpr size_t kExtSteps = 5U;
+  static constexpr size_t kExtSteps = 4U;
+  static constexpr size_t kMaxPolyNodes = kMaxSlices + 1U + kExtSteps;
+
+  struct PolyNode {
+    double x{0.0};
+    double y{0.0};
+    double s{0.0};
+    double tx{1.0};
+    double ty{0.0};
+    double hw{0.23};
+    double conf{0.5};
+    double seg_vx{0.0};
+    double seg_vy{0.0};
+    double seg_inv_len2{0.0};
+    double seg_ux{1.0};
+    double seg_uy{0.0};
+    double seg_ds{0.0};
+  };
 
   bool valid{false};
   double observed_road_width_m{0.46};
@@ -43,10 +60,84 @@ struct GroundCorridor {
   double end_kappa{0.0};
   double x_min{0.18};
   double x_max{0.75};
+  double s_obs_min{0.0};
+  double s_obs_max{0.0};
   double mean_confidence{0.0};
 
   std::array<CorridorSlice, kMaxSlices> slices{};
   size_t num_slices{0U};
+
+  std::array<PolyNode, kMaxPolyNodes> poly_nodes{};
+  size_t poly_count{0U};
+
+  void rebuild_polyline_cache()
+  {
+    poly_count = 0U;
+    if (!valid || num_slices == 0U) {
+      s_obs_min = 0.0;
+      s_obs_max = 0.0;
+      return;
+    }
+
+    const size_t n_obs = std::min(num_slices, kMaxSlices);
+    s_obs_min = slices[0].s_arc;
+    s_obs_max = slices[n_obs - 1U].s_arc;
+
+    const auto & s0 = slices[0];
+    const double s0_tx = (n_obs >= 3U) ? slices[1].tx : s0.tx;
+    const double s0_ty = (n_obs >= 3U) ? slices[1].ty : s0.ty;
+    poly_nodes[poly_count++] = {
+      s0.x_body - 0.35 * s0_tx,
+      s0.y_center - 0.35 * s0_ty,
+      s0.s_arc - 0.35,
+      s0_tx, s0_ty, s0.half_width,
+      std::min(0.32, s0.confidence * 0.55)
+    };
+    for (size_t i = 0; i < n_obs && poly_count < kMaxPolyNodes; ++i) {
+      const auto & sl = slices[i];
+      poly_nodes[poly_count++] = {
+        sl.x_body, sl.y_center, sl.s_arc, sl.tx, sl.ty, sl.half_width, sl.confidence};
+    }
+
+    const auto & sl_end = slices[n_obs - 1U];
+    double ex = sl_end.x_body;
+    double ey = sl_end.y_center;
+    double es = sl_end.s_arc;
+    double eth = std::atan2(sl_end.ty, sl_end.tx);
+    const double ds_ext = 0.10;
+    for (size_t k = 0; k < kExtSteps && poly_count < kMaxPolyNodes; ++k) {
+      const double th_mid = eth + 0.5 * end_kappa * ds_ext;
+      ex += ds_ext * std::cos(th_mid);
+      ey += ds_ext * std::sin(th_mid);
+      eth += end_kappa * ds_ext;
+      es += ds_ext;
+      const double fade = std::max(0.15, 1.0 - 0.28 * static_cast<double>(k + 1U));
+      poly_nodes[poly_count++] = {
+        ex, ey, es, std::cos(eth), std::sin(eth), sl_end.half_width,
+        std::clamp(sl_end.confidence * fade, 0.15, 1.0),
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0
+      };
+    }
+
+    for (size_t i = 0; i + 1U < poly_count; ++i) {
+      auto & a = poly_nodes[i];
+      const auto & b = poly_nodes[i + 1U];
+      const double vx = b.x - a.x;
+      const double vy = b.y - a.y;
+      const double len2 = vx * vx + vy * vy;
+      if (len2 >= 1e-8) {
+        const double inv_len = 1.0 / std::sqrt(len2);
+        a.seg_vx = vx;
+        a.seg_vy = vy;
+        a.seg_inv_len2 = 1.0 / len2;
+        a.seg_ux = vx * inv_len;
+        a.seg_uy = vy * inv_len;
+        a.seg_ds = b.s - a.s;
+      } else {
+        a.seg_inv_len2 = 0.0;
+      }
+    }
+  }
 
   double eval_poly_center(double x_body) const
   {
@@ -141,7 +232,7 @@ struct GroundCorridor {
     double * out_ty = nullptr) const
   {
     const double hw_def = std::clamp(0.5 * observed_road_width_m, 0.17, 0.28);
-    if (!valid || num_slices == 0U) {
+    if (!valid || poly_count < 2U) {
       if (out_s) *out_s = px;
       if (out_d) *out_d = py;
       if (out_hw) *out_hw = hw_def;
@@ -149,54 +240,6 @@ struct GroundCorridor {
       if (out_tx) *out_tx = 1.0;
       if (out_ty) *out_ty = 0.0;
       return;
-    }
-
-    // Build augmented polyline: 1 backward tangent node + observed slices + kExtSteps arc nodes
-    struct PolyNode {
-      double x{0.0};
-      double y{0.0};
-      double s{0.0};
-      double tx{1.0};
-      double ty{0.0};
-      double hw{0.23};
-      double conf{0.5};
-    };
-    static constexpr size_t kMaxNodes = kMaxSlices + 1U + kExtSteps;
-    std::array<PolyNode, kMaxNodes> nodes{};
-    size_t n_nodes = 0U;
-
-    const auto & s0 = slices[0];
-    const double s0_tx = (num_slices >= 3U) ? slices[1].tx : s0.tx;
-    const double s0_ty = (num_slices >= 3U) ? slices[1].ty : s0.ty;
-    nodes[n_nodes++] = {
-      s0.x_body - 0.50 * s0_tx,
-      s0.y_center - 0.50 * s0_ty,
-      s0.s_arc - 0.50,
-      s0_tx, s0_ty, s0.half_width,
-      std::max(0.35, s0.confidence * 0.85)
-    };
-    for (size_t i = 0; i < num_slices; ++i) {
-      const auto & sl = slices[i];
-      nodes[n_nodes++] = {sl.x_body, sl.y_center, sl.s_arc, sl.tx, sl.ty, sl.half_width, sl.confidence};
-    }
-
-    const auto & sl_end = slices[num_slices - 1U];
-    double ex = sl_end.x_body;
-    double ey = sl_end.y_center;
-    double es = sl_end.s_arc;
-    double eth = std::atan2(sl_end.ty, sl_end.tx);
-    const double ds_ext = 0.12;
-    for (size_t k = 0; k < kExtSteps && n_nodes < kMaxNodes; ++k) {
-      const double th_mid = eth + 0.5 * end_kappa * ds_ext;
-      ex += ds_ext * std::cos(th_mid);
-      ey += ds_ext * std::sin(th_mid);
-      eth += end_kappa * ds_ext;
-      es += ds_ext;
-      const double fade = std::clamp(1.0 - 0.12 * static_cast<double>(k + 1U), 0.35, 1.0);
-      nodes[n_nodes++] = {
-        ex, ey, es, std::cos(eth), std::sin(eth), sl_end.half_width,
-        std::max(0.35, sl_end.confidence * fade)
-      };
     }
 
     double best_d2 = 1e18;
@@ -207,36 +250,30 @@ struct GroundCorridor {
     double best_tx = 1.0;
     double best_ty = 0.0;
 
-    for (size_t i = 0; i + 1U < n_nodes; ++i) {
-      const auto & a = nodes[i];
-      const auto & b = nodes[i + 1U];
-      const double vx = b.x - a.x;
-      const double vy = b.y - a.y;
-      const double len2 = vx * vx + vy * vy;
-      if (len2 < 1e-8) continue;
-      double t = ((px - a.x) * vx + (py - a.y) * vy) / len2;
-      if (i > 0U && i + 2U < n_nodes) {
+    for (size_t i = 0; i + 1U < poly_count; ++i) {
+      const auto & a = poly_nodes[i];
+      if (a.seg_inv_len2 <= 0.0) continue;
+      double t = ((px - a.x) * a.seg_vx + (py - a.y) * a.seg_vy) * a.seg_inv_len2;
+      if (i > 0U && i + 2U < poly_count) {
         t = std::clamp(t, 0.0, 1.0);
       } else if (i == 0U) {
         t = std::min(1.0, t);
       } else {
         t = std::max(0.0, t);
       }
-      const double qx = a.x + t * vx;
-      const double qy = a.y + t * vy;
+      const double qx = a.x + t * a.seg_vx;
+      const double qy = a.y + t * a.seg_vy;
       const double d2 = (px - qx) * (px - qx) + (py - qy) * (py - qy);
       if (d2 < best_d2) {
         best_d2 = d2;
-        const double inv_len = 1.0 / std::sqrt(len2);
-        const double ux = vx * inv_len;
-        const double uy = vy * inv_len;
+        const auto & b = poly_nodes[i + 1U];
         const double tc = std::clamp(t, 0.0, 1.0);
-        best_s = a.s + t * (b.s - a.s);
-        best_d = -uy * (px - qx) + ux * (py - qy);
+        best_s = a.s + t * a.seg_ds;
+        best_d = -a.seg_uy * (px - qx) + a.seg_ux * (py - qy);
         best_hw = std::clamp(a.hw + tc * (b.hw - a.hw), 0.17, 0.28);
-        best_conf = std::clamp(a.conf + tc * (b.conf - a.conf), 0.20, 1.0);
-        best_tx = ux;
-        best_ty = uy;
+        best_conf = std::clamp(a.conf + tc * (b.conf - a.conf), 0.15, 1.0);
+        best_tx = a.seg_ux;
+        best_ty = a.seg_uy;
       }
     }
 
@@ -256,7 +293,7 @@ struct GroundCorridor {
     double * out_tx = nullptr,
     double * out_ty = nullptr) const
   {
-    if (!valid || num_slices == 0U) {
+    if (!valid || poly_count == 0U) {
       const double xc = std::clamp(s_target, -0.20, 1.15);
       const double yc = eval_poly_center(xc);
       const double dy = c1 + 2.0 * c2 * xc;
@@ -270,26 +307,26 @@ struct GroundCorridor {
       return;
     }
 
-    if (s_target <= slices[0].s_arc) {
-      const auto & s0 = slices[0];
-      const double ds = s_target - s0.s_arc;
-      const double cx = s0.x_body + ds * s0.tx;
-      const double cy = s0.y_center + ds * s0.ty;
-      if (out_x) *out_x = cx - s0.ty * d_offset;
-      if (out_y) *out_y = cy + s0.tx * d_offset;
-      if (out_tx) *out_tx = s0.tx;
-      if (out_ty) *out_ty = s0.ty;
+    if (s_target <= poly_nodes[0].s) {
+      const auto & n0 = poly_nodes[0];
+      const double ds = std::clamp(s_target - n0.s, -0.45, 0.0);
+      const double cx = n0.x + ds * n0.tx;
+      const double cy = n0.y + ds * n0.ty;
+      if (out_x) *out_x = cx - n0.ty * d_offset;
+      if (out_y) *out_y = cy + n0.tx * d_offset;
+      if (out_tx) *out_tx = n0.tx;
+      if (out_ty) *out_ty = n0.ty;
       return;
     }
 
-    for (size_t i = 0; i + 1U < num_slices; ++i) {
-      const auto & a = slices[i];
-      const auto & b = slices[i + 1U];
-      if (s_target <= b.s_arc) {
-        const double span = std::max(1e-4, b.s_arc - a.s_arc);
-        const double t = std::clamp((s_target - a.s_arc) / span, 0.0, 1.0);
-        const double cx = a.x_body + t * (b.x_body - a.x_body);
-        const double cy = a.y_center + t * (b.y_center - a.y_center);
+    for (size_t i = 0; i + 1U < poly_count; ++i) {
+      const auto & a = poly_nodes[i];
+      const auto & b = poly_nodes[i + 1U];
+      if (s_target <= b.s) {
+        const double span = std::max(1e-4, b.s - a.s);
+        const double t = std::clamp((s_target - a.s) / span, 0.0, 1.0);
+        const double cx = a.x + t * (b.x - a.x);
+        const double cy = a.y + t * (b.y - a.y);
         double tx = a.tx + t * (b.tx - a.tx);
         double ty = a.ty + t * (b.ty - a.ty);
         const double tn = std::hypot(tx, ty);
@@ -303,26 +340,14 @@ struct GroundCorridor {
       }
     }
 
-    // Arc extension beyond slices[num_slices - 1U] using end_kappa
-    const auto & se = slices[num_slices - 1U];
-    const double ds_tot = std::clamp(s_target - se.s_arc, 0.0, 0.90);
-    double cx = se.x_body;
-    double cy = se.y_center;
-    double th = std::atan2(se.ty, se.tx);
-    const int n_sub = 4;
-    const double ds_sub = ds_tot / static_cast<double>(n_sub);
-    for (int k = 0; k < n_sub; ++k) {
-      const double th_mid = th + 0.5 * end_kappa * ds_sub;
-      cx += ds_sub * std::cos(th_mid);
-      cy += ds_sub * std::sin(th_mid);
-      th += end_kappa * ds_sub;
-    }
-    const double tx = std::cos(th);
-    const double ty = std::sin(th);
-    if (out_x) *out_x = cx - ty * d_offset;
-    if (out_y) *out_y = cy + tx * d_offset;
-    if (out_tx) *out_tx = tx;
-    if (out_ty) *out_ty = ty;
+    const auto & nl = poly_nodes[poly_count - 1U];
+    const double ds = std::clamp(s_target - nl.s, 0.0, 0.50);
+    const double cx = nl.x + ds * nl.tx;
+    const double cy = nl.y + ds * nl.ty;
+    if (out_x) *out_x = cx - nl.ty * d_offset;
+    if (out_y) *out_y = cy + nl.tx * d_offset;
+    if (out_tx) *out_tx = nl.tx;
+    if (out_ty) *out_ty = nl.ty;
   }
 };
 
@@ -400,7 +425,7 @@ public:
       const bool r_ok = r_strict && homography_.pixel_to_ground(rs.right_u, rs.v_img, &xr, &yr);
       if (l_ok && r_ok) {
         const double width_m = yl - yr;
-        if (width_m >= 0.30 && width_m <= 0.92 && n_cand < cand.size()) {
+        if (width_m >= 0.34 && width_m <= 0.92 && n_cand < cand.size()) {
           const double x_body = 0.5 * (xl + xr) + front_overhang_m;
           double slice_hw = std::clamp(0.5 * observed_road_width_m_, 0.17, 0.28);
           if (width_m <= 0.58 && (x_body <= 0.60 || two_sided_obs_hits_ == 0)) {
@@ -521,7 +546,61 @@ public:
       return std::clamp(std::atan(slope), -1.22, 1.22);
     };
 
-    // 2) Add one-sided slices reconstructed along the perpendicular curve normal!
+    // 2) Precompute local tangent along observed one-sided edges when two-sided slices are sparse
+    struct EdgePt {
+      double x{0.0};
+      double y{0.0};
+    };
+    std::array<EdgePt, 24> left_edges{};
+    std::array<EdgePt, 24> right_edges{};
+    size_t n_left_edges = 0U;
+    size_t n_right_edges = 0U;
+    if (n_cand < 2U) {
+      for (size_t i = 0; i < num_raw_slices && raw_slices != nullptr; ++i) {
+        const auto & rs = raw_slices[i];
+        if (!rs.valid) continue;
+        double xl = 0.0, yl = 0.0, xr = 0.0, yr = 0.0;
+        const bool l_strict = rs.left_bounded && (rs.left_u > 14.0);
+        const bool r_strict = rs.right_bounded && (rs.right_u < max_u_right);
+        const bool l_ok = l_strict && homography_.pixel_to_ground(rs.left_u, rs.v_img, &xl, &yl);
+        const bool r_ok = r_strict && homography_.pixel_to_ground(rs.right_u, rs.v_img, &xr, &yr);
+        if (l_ok && !r_ok && n_left_edges < left_edges.size()) {
+          left_edges[n_left_edges++] = {xl + front_overhang_m, yl};
+        } else if (r_ok && !l_ok && n_right_edges < right_edges.size()) {
+          right_edges[n_right_edges++] = {xr + front_overhang_m, yr};
+        }
+      }
+      auto sort_edges = [](EdgePt * pts, size_t n) {
+        std::sort(pts, pts + static_cast<std::ptrdiff_t>(n),
+          [](const EdgePt & a, const EdgePt & b) { return a.x < b.x; });
+      };
+      sort_edges(left_edges.data(), n_left_edges);
+      sort_edges(right_edges.data(), n_right_edges);
+    }
+
+    auto estimate_edge_theta = [&](const EdgePt * pts, size_t n, double xe) -> double {
+      const double th_prior = eval_prior_theta(xe);
+      if (n < 2U) return th_prior;
+      const double x_span = pts[n - 1U].x - pts[0].x;
+      if (x_span < 0.10) return th_prior;
+      double sw = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+      for (size_t i = 0; i < n; ++i) {
+        const double dist = std::abs(pts[i].x - xe);
+        const double wi = 1.0 / (0.04 + dist * dist);
+        sw += wi;
+        sx += wi * pts[i].x;
+        sy += wi * pts[i].y;
+        sxx += wi * pts[i].x * pts[i].x;
+        sxy += wi * pts[i].x * pts[i].y;
+      }
+      const double den = sw * sxx - sx * sx;
+      if (den <= 1e-6) return th_prior;
+      const double slope = (sw * sxy - sx * sy) / den;
+      const double th_edge = std::clamp(std::atan(slope), -1.15, 1.15);
+      return std::clamp(0.75 * th_edge + 0.25 * th_prior, -1.15, 1.15);
+    };
+
+    // Add one-sided slices reconstructed along the perpendicular curve normal!
     const double one_sided_conf = (two_sided_obs_hits_ >= 2) ? 0.78 : 0.65;
     for (size_t i = 0; i < num_raw_slices && raw_slices != nullptr; ++i) {
       const auto & rs = raw_slices[i];
@@ -537,12 +616,16 @@ public:
       const double hw = std::clamp(0.5 * observed_road_width_m_, 0.17, 0.28);
       if (l_ok) {
         const double xe = xl + front_overhang_m;
-        const double th = eval_prior_theta(xe);
+        const double th = (n_cand < 2U && n_left_edges >= 2U)
+          ? estimate_edge_theta(left_edges.data(), n_left_edges, xe)
+          : eval_prior_theta(xe);
         cs.x_body = xe + std::sin(th) * hw;
         cs.y_center = yl - std::cos(th) * hw;
       } else {
         const double xe = xr + front_overhang_m;
-        const double th = eval_prior_theta(xe);
+        const double th = (n_cand < 2U && n_right_edges >= 2U)
+          ? estimate_edge_theta(right_edges.data(), n_right_edges, xe)
+          : eval_prior_theta(xe);
         cs.x_body = xe - std::sin(th) * hw;
         cs.y_center = yr + std::cos(th) * hw;
       }
@@ -690,10 +773,13 @@ public:
           sst += wi * si * unw_th;
         }
         const double den = sw * sss - ss * ss;
+        const double s_span = out.slices[n - 1U].s_arc - out.slices[i_start].s_arc;
+        const double span_trust = std::clamp((s_span - 0.10) / 0.22, 0.0, 1.0);
         const double k_fit = (den > 1e-6)
-          ? std::clamp((sw * sst - ss * st) / den, -2.5, 2.5)
+          ? std::clamp((sw * sst - ss * st) / den, -2.0, 2.0)
           : kappa_nom;
-        out.end_kappa = std::clamp(0.80 * k_fit + 0.20 * kappa_nom, -2.5, 2.5);
+        out.end_kappa = std::clamp(
+          0.70 * span_trust * k_fit + (1.0 - 0.70 * span_trust) * kappa_nom, -1.8, 1.8);
       } else {
         out.end_kappa = kappa_nom;
       }
@@ -753,6 +839,7 @@ public:
     out.c0 = std::clamp(sol[0], -0.45, 0.45);
     out.c1 = std::clamp(sol[1], -1.60, 1.60);
     out.c2 = std::clamp(sol[2], -2.20, 2.20);
+    out.rebuild_polyline_cache();
     return out;
   }
 

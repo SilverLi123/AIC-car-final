@@ -1,3 +1,31 @@
+# Handoff（2026-12-02 13:48 实包问题收敛：走廊全深提取 + ARM 耗时 3.5× 优化 + CONE/Y2 修复）
+
+> **重要声明**：全部代码改动已合入 `main` 并已在车端（`sunrise@172.20.10.3:/home/sunrise/aic_car_v2_20261126`）完成 `Release` 模式 `colcon build --packages-select line_follower` 与 ARM 微基准实测；以下指标来自本地离线仿真/录包回放及车端离线单测基准，**尚未进行本轮改后的实车跑圈路测**。原有冻结基线与预设（`YOLO_RING_BASE.yaml`、`YOLO_FORK_BASE.yaml`、`YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml` 等）均未修改，`enable_ground_cone_traj_planner` 与 `ground_cone_traj_shadow_only` 默认安全开关保持不变。
+
+### 本轮修复的实车录包根因（基于 `FORK_CONE_TRAJ_ACTIVE_20261202_131145` 与 `ring_RING_EXP5_CONETRAJ_SAFE_S064_20261202_131454`）
+
+1. **[P0 实时性] 预构建走廊折线表 + 晶格剪枝（ARM 降耗 3.5×）**：
+   - [`ground_corridor_tracker.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ground_corridor_tracker.hpp)：在 `GroundCorridor` 内新增 `PolyNode` 缓存数组（`poly_nodes` / `poly_count`、`s_obs_min` / `s_obs_max`）并在 `rebuild_polyline_cache()` 预计算线段几何（`seg_vx`, `seg_vy`, `seg_inv_len2`, `seg_ux`, `seg_uy`, `seg_ds`），`project_point()` 与 `point_at_s()` 变为零 `sin`/`cos`/`sqrt` 纯线性查表。
+   - [`ground_cone_trajectory_planner.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ground_cone_trajectory_planner.hpp)：`kLookaheads` 精简为 `{0.16, 0.26}`，速度环找到可行解立即早停，已锁边时裁剪反向偏移，`eval_candidate()` 复用上步 `(s_after, d_after)` 且对后段延迟外 4 角点隔步检验，步数上限收紧至 `24`。
+   - **ARM RDK X5 实测耗时**：最坏阻塞全搜索由 **`7.94 ms/frame` 降至 `2.27 ms/frame`**（正常可行早停 `2.43 ms/frame`，Mac 主机 `0.18 ms/frame`）。
+2. **[P0 避障精度/选边] 全深度防遮挡 7 截面 + 观测窗边界约束 + 防横跳/防误停**：
+   - [`line_follower_node.cpp`](src/line_follow_ws/src/line_follower/src/line_follower_node.cpp)：不再局限于 `result_opt->road_mask`（`roi_top..480` 仅 `~14cm` 纵深），改为在 `frame_bgr` 的 `v = 240..450` 全地面深度提取 `kSliceV = {440, 404, 368, 334, 302, 274, 250}`（含红/蓝桥接、自下而上纵向连通检查、3D 红锥框邻近边界去噪）；新增参数 `ground_cone_traj_blocked_confirm_frames`（默认 `4`）。
+   - [`ground_corridor_tracker.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ground_corridor_tracker.hpp)：全单侧弯道（`n_cand < 2`）改为沿边界局部切线重建中心；`end_kappa` 拟合受弧长跨度门控并缩减前向置信度衰减，抑制远端幻想外推。
+   - [`ground_cone_trajectory_planner.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ground_cone_trajectory_planner.hpp)：修正 `nom_eval` 零偏航评价；仅在实测有效区 `[s_obs_min-0.04, s_obs_max+0.08]` 且 `conf >= 0.55` 对车体四角执行边界约束，并用 `bclr0` 自适应底限；重写 `best_least` 权重（`-12.0 * cone_viol - 2.0 * border_viol` 并加入 `-0.60` 翻边惩罚）；`AVOIDING` 状态锁定后禁止回弹 `far_curve_preview_only`；忽略对主车无侵占的道外红锥；`INFEASIBLE_STOP` 需连续确认 `blocked_confirm_frames` 帧。
+3. **[P1 圈速损失] 解除 `DynamicSpeedPlanner` 的 `lim=CONE (0.32 m/s)` 硬锁**：
+   - [`dynamic_speed_planner.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/dynamic_speed_planner.hpp)：默认 `cone_entry_cap_mps` 放宽至 `0.44`，当上游传入有效 `cone_speed_cap_mps` 时直接使用该上限而不再被 `0.32` 钳死。
+   - [`line_follower_node.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/line_follower_node.hpp) / [`line_follower_node.cpp`](src/line_follow_ws/src/line_follower/src/line_follower_node.cpp)：新增 `red_last_was_zone_or_line_`，当 `GroundConeTraj` 处于 `ACTIVE` 接管模式时，`sp_in.cone_active` 仅跟随轨迹规划器激活态或确认的红线/红禁行区，不再被远景杂散红像素或旧锁存拖慢全圈直道。
+4. **[P0 高危] 修复 `FinishStopController` 在第 2 根黄线（Y2）误永停**：
+   - [`finish_stop_controller.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/finish_stop_controller.hpp)：`IDLE -> ARMED` 移除裸露的 `(yellow_line_detected && obs.valid)` 旁路，强制要求地图 `finish_zone_likelihood >= 0.40` 或 `(yellow_count >= 3 && yellow_line_detected && obs.valid)`；`armed_yellow_end_brake` 由单帧改为要求 `confirm_hits_ >= max(2, lock_confirm_frames)`。
+
+### 本轮回归验证结果（离线仿真/单测/车端编译）
+- **本地全量 C++17 单测（`-O2 -Wall -Wextra -Werror`，零警告）**：18/18 全部通过（含 [`test_ground_cone_traj_planner.cpp`](tests/test_ground_cone_traj_planner.cpp) `8/8 PASS`、[`test_finish_stop_controller.cpp`](tests/test_finish_stop_controller.cpp) `4/4 PASS`、[`test_dynamic_speed_planner.cpp`](tests/test_dynamic_speed_planner.cpp) `4/4 PASS`）。
+- **闭环随机蒙特卡洛（[`test_cone_avoidance_montecarlo.cpp`](tests/test_cone_avoidance_montecarlo.cpp)）**：Suite A（240 场景）`collisions = 4/240 (1.7%)`、`border_clips = 2/240 (0.8%)`、`off_track = 0`、`stop_false = 0`（Legacy 为 `90/240 (37.5%)`）；Suite B（20 阻塞场景）`20/20 INFEASIBLE_STOP`。
+- **本地 Python 测试与离线 Bag 回放**：`unittest` `31/31 OK (3.250s)`；`tools/offline_verify_cone_traj.py` 与 `tools/offline_verify_4modules.py` 全部通过。
+- **RDK X5 车端实测编译与 ARM 基准**：`test_ground_cone_traj_planner` `8/8 PASS`（`2.27 ms/frame` worst-case、`2.43 ms/frame` normal）、`test_finish_stop_controller` `4/4 PASS`、`test_dynamic_speed_planner` `4/4 PASS`；`colcon build --packages-select line_follower --cmake-args -DCMAKE_BUILD_TYPE=Release` 耗时 `3m51s` 通过，ELF 符号已校验无误。
+
+---
+
 # Handoff（2026-12-02 12:55 多截面走廊 + 阿克曼整车避锥规划增量版）
 
 > **重要声明**：本节全部算法验证、蒙特卡洛闭环仿真（240+20 场景）、C++/Python 回归单测与离线 Bag 回放均在 **Mac 开发机离线完成（非实车路测）**。新规划器开关 `enable_ground_cone_traj_planner` **默认关闭（`false`）**、默认处于 **Shadow 模式（`ground_cone_traj_shadow_only: true`）**，未改动任何现役基线 YAML（`YOLO_RING_BASE.yaml`、`YOLO_FORK_BASE.yaml`、`YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml`）或原有 `GroundConeAvoidance` 基线。

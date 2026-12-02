@@ -59,6 +59,7 @@ struct ConeTrajConfig {
   double stale_timeout_sec{1.40};
   double rejoin_blend_sec{0.22};
   double ntp_jump_reject_m{0.45};
+  int blocked_confirm_frames{1};
 };
 
 struct ConeObservation {
@@ -134,6 +135,7 @@ public:
     primary_hits_ = 0;
     committed_side_ = 0;
     clear_votes_ = 0;
+    blocked_votes_ = 0;
 
     consumed_valid_ = false;
     consumed_wx_ = 0.0;
@@ -179,6 +181,7 @@ public:
           consumed_valid_ = false;
           committed_side_ = 0;
           clear_votes_ = 0;
+          blocked_votes_ = 0;
         }
       }
       prev_odom_valid_ = true;
@@ -313,6 +316,7 @@ public:
             primary_hits_ = 1;
             committed_side_ = 0;
             clear_votes_ = 0;
+            blocked_votes_ = 0;
             valid_primary_meas = true;
           }
         }
@@ -321,6 +325,7 @@ public:
 
     if (!primary_valid_) {
       phase_ = ConeTrajPhase::IDLE;
+      blocked_votes_ = 0;
       last_speed_cap_ = 0.0;
       last_cmd_yaw_ = in.nominal_yaw_rps;
       last_cmd_speed_ = in.nominal_speed_mps;
@@ -338,6 +343,7 @@ public:
     } else if (!valid_primary_meas) {
       primary_valid_ = false;
       committed_side_ = 0;
+      blocked_votes_ = 0;
       phase_ = ConeTrajPhase::IDLE;
       last_speed_cap_ = 0.0;
       out.reason = "cone_lost_no_odom";
@@ -373,6 +379,7 @@ public:
       primary_valid_ = false;
       committed_side_ = 0;
       clear_votes_ = 0;
+      blocked_votes_ = 0;
       phase_ = ConeTrajPhase::IDLE;
       last_speed_cap_ = 0.0;
       out.reason = "cone_cleared_laterally";
@@ -405,6 +412,7 @@ public:
         primary_valid_ = false;
         committed_side_ = 0;
         clear_votes_ = 0;
+        blocked_votes_ = 0;
         last_speed_cap_ = 0.0;
         phase_ = ConeTrajPhase::REJOINING;
         rejoin_start_sec_ = in.now_sec;
@@ -465,7 +473,10 @@ public:
       in.corridor.valid && in.corridor.num_slices > 0U &&
       (s_cone > in.corridor.slices[in.corridor.num_slices - 1U].s_arc + 0.12) &&
       (s_cone_rel > 0.54);
-    if (v_nom_pos > 0.0 && committed_side_ == 0 && (s_cone_rel > 0.66 || far_beyond_corridor)) {
+    if (v_nom_pos > 0.0 && phase_ != ConeTrajPhase::AVOIDING && committed_side_ == 0 &&
+        (s_cone_rel > 0.66 || far_beyond_corridor))
+    {
+      blocked_votes_ = 0;
       phase_ = ConeTrajPhase::PREVIEW;
       out.phase = ConeTrajPhase::PREVIEW;
       out.override_control = (v_hi < v_nom_pos - 0.02);
@@ -531,6 +542,57 @@ public:
       push_yoff(d_rel_min + f * (d_rel_max - d_rel_min));
     }
 
+    // Prune lateral candidates when side is already committed near cone
+    if (committed_side_ != 0 && s_cone_rel < 0.55) {
+      std::array<double, 16> pruned{};
+      size_t n_pruned = 0U;
+      for (size_t i = 0; i < n_yoff && n_pruned < 8U; ++i) {
+        const double dv = cand_yoff[i];
+        const bool on_committed =
+          (committed_side_ > 0 && dv >= -0.01) || (committed_side_ < 0 && dv <= 0.01);
+        if (on_committed) {
+          pruned[n_pruned++] = dv;
+        }
+      }
+      size_t esc_added = 0U;
+      for (size_t i = 0; i < n_yoff && n_pruned < 10U && esc_added < 2U; ++i) {
+        const double dv = cand_yoff[i];
+        const bool on_committed =
+          (committed_side_ > 0 && dv >= -0.01) || (committed_side_ < 0 && dv <= 0.01);
+        if (!on_committed) {
+          pruned[n_pruned++] = dv;
+          esc_added++;
+        }
+      }
+      if (n_pruned > 0U) {
+        cand_yoff = pruned;
+        n_yoff = n_pruned;
+      }
+    }
+
+    // Compute baseline border clearance at st=0 within observed corridor s range
+    double bclr0 = 9.9;
+    if (in.corridor.valid) {
+      for (int xi = 0; xi < 2; ++xi) {
+        const double bx = (xi == 0) ? -cfg_.rear_overhang_m : cfg_.front_overhang_m;
+        for (int si = -1; si <= 1; si += 2) {
+          const double by = static_cast<double>(si) * cfg_.vehicle_half_width_m;
+          double sp = 0.0, dp = 0.0, hwp = 0.23, bconf = 0.5;
+          in.corridor.project_point(bx, by, &sp, &dp, &hwp, &bconf);
+          if (sp >= in.corridor.s_obs_min - 0.04 &&
+              sp <= in.corridor.s_obs_max + 0.08 &&
+              bconf >= 0.55)
+          {
+            const double bclr = hwp - std::abs(dp);
+            if (bclr < bclr0) bclr0 = bclr;
+          }
+        }
+      }
+    }
+    const double eff_min_border = (bclr0 < cfg_.min_border_clearance_m)
+      ? std::max(-0.06, std::min(cfg_.min_border_clearance_m, bclr0 - 0.01))
+      : cfg_.min_border_clearance_m;
+
     struct EvalResult {
       bool feasible{false};
       double cost{1e12};
@@ -546,14 +608,16 @@ public:
       er.speed = v_c;
       const double dist_req = std::max(0.55, s_cone_rel + cfg_.rear_overhang_m + 0.16);
       const double step_dt = std::clamp(
-        dist_req / (28.0 * std::max(0.14, v_c)), cfg_.rollout_dt_sec, 0.08);
+        dist_req / (20.0 * std::max(0.14, v_c)), cfg_.rollout_dt_sec, 0.08);
       const int n_steps = std::clamp(
-        static_cast<int>(std::ceil(dist_req / (std::max(0.14, v_c) * step_dt))) + 3,
-        12, 34);
+        static_cast<int>(std::ceil(dist_req / (std::max(0.14, v_c) * step_dt))) + 2,
+        12, 24);
       const int lat_steps = std::max(
         0, static_cast<int>(std::llround(cfg_.control_latency_sec / step_dt)));
 
       double rx = 0.0, ry = 0.0, th = 0.0;
+      double s_rx = in.corridor.valid ? s_ego0 : 0.0;
+      double d_rx = in.corridor.valid ? d_ego0 : 0.0;
       double k_sim = last_kappa_;
       double v_sim = (in.odom_valid && in.odom_speed_mps > 0.05) ? in.odom_speed_mps : v_c;
       double min_c = 9.9, min_b = 9.9;
@@ -563,11 +627,6 @@ public:
       bool recorded_cmd_k = false;
 
       for (int st = 0; st < n_steps; ++st) {
-        double s_rx = rx, d_rx = ry, hw_rx = hw_cone, conf_rx = conf_cone;
-        if (in.corridor.valid) {
-          in.corridor.project_point(rx, ry, &s_rx, &d_rx, &hw_rx, &conf_rx);
-        }
-
         double k_tgt = kappa_nom;
         double v_tgt = v_c;
         if (st < lat_steps) {
@@ -582,7 +641,7 @@ public:
             d_off_now = d_off * (1.0 - blend);
           }
 
-          if (is_nominal_zero && !in.corridor.valid) {
+          if (is_nominal_zero) {
             k_tgt = kappa_nom;
           } else if (in.corridor.valid) {
             double gx = 0.0, gy = 0.0;
@@ -626,6 +685,8 @@ public:
         if (in.corridor.valid) {
           in.corridor.project_point(rx, ry, &s_after, &d_after, &hw_after, &conf_after);
         }
+        s_rx = s_after;
+        d_rx = d_after;
         if (!recorded_side && s_after >= s_cone - 0.03) {
           pass_side = (d_after >= d_cone) ? 1 : -1;
           recorded_side = true;
@@ -638,33 +699,37 @@ public:
           if (clr < min_c) min_c = clr;
         }
 
-        // 6-point vehicle footprint check against curved Frenet ground corridor
-        const double ct = std::cos(th), st_sin = std::sin(th);
-        for (int xi = 0; xi < 3; ++xi) {
-          const double bx = (xi == 0) ? -cfg_.rear_overhang_m :
-                            ((xi == 2) ? cfg_.front_overhang_m : 0.02);
-          for (int si = -1; si <= 1; si += 2) {
-            const double by = static_cast<double>(si) * cfg_.vehicle_half_width_m;
-            const double px = rx + ct * bx - st_sin * by;
-            const double py = ry + st_sin * bx + ct * by;
-            if (in.corridor.valid) {
-              double sp = 0.0, dp = 0.0, hwp = 0.23, bconf = 0.5;
-              in.corridor.project_point(px, py, &sp, &dp, &hwp, &bconf);
-              if (sp >= -0.05 && sp <= 1.05 && bconf >= 0.35) {
-                const double bclr = hwp - std::abs(dp);
+        // 4-corner vehicle footprint check every 2nd post-latency step + final step within observed corridor
+        if (st >= lat_steps + 1 && (((st - lat_steps) & 1) == 1 || st + 1 == n_steps)) {
+          const double ct = std::cos(th), st_sin = std::sin(th);
+          for (int xi = 0; xi < 2; ++xi) {
+            const double bx = (xi == 0) ? -cfg_.rear_overhang_m : cfg_.front_overhang_m;
+            for (int si = -1; si <= 1; si += 2) {
+              const double by = static_cast<double>(si) * cfg_.vehicle_half_width_m;
+              const double px = rx + ct * bx - st_sin * by;
+              const double py = ry + st_sin * bx + ct * by;
+              if (in.corridor.valid) {
+                double sp = 0.0, dp = 0.0, hwp = 0.23, bconf = 0.5;
+                in.corridor.project_point(px, py, &sp, &dp, &hwp, &bconf);
+                if (sp >= in.corridor.s_obs_min - 0.04 &&
+                    sp <= in.corridor.s_obs_max + 0.08 &&
+                    bconf >= 0.55)
+                {
+                  const double bclr = hwp - std::abs(dp);
+                  if (bclr < min_b) min_b = bclr;
+                }
+              } else {
+                if (px < -0.06 || px > 0.92) continue;
+                const double yc = std::clamp(0.5 * kappa_nom * px * px, -0.25, 0.25);
+                const double bclr = 0.23 - std::abs(py - yc);
                 if (bclr < min_b) min_b = bclr;
               }
-            } else {
-              if (px < -0.06 || px > 0.92) continue;
-              const double yc = std::clamp(0.5 * kappa_nom * px * px, -0.25, 0.25);
-              const double bclr = 0.23 - std::abs(py - yc);
-              if (bclr < min_b) min_b = bclr;
             }
           }
         }
 
         const double d_ref = in.corridor.valid
-          ? std::abs(d_after)
+          ? std::abs(d_rx)
           : std::abs(ry - std::clamp(0.5 * kappa_nom * rx * rx, -0.30, 0.30));
         dev_sum += d_ref;
       }
@@ -678,7 +743,7 @@ public:
 
       const double lat_a = v_c * v_c * std::abs(er.cmd_kappa);
       er.feasible = (min_c >= cfg_.min_cone_clearance_m) &&
-                    (min_b >= cfg_.min_border_clearance_m) &&
+                    (min_b >= eff_min_border) &&
                     (lat_a <= cfg_.max_lat_accel_mps2 * 1.25 || v_c <= cfg_.min_pass_speed_mps + 0.04);
 
       const double avg_dev = dev_sum / static_cast<double>(n_steps);
@@ -704,13 +769,20 @@ public:
     const EvalResult nom_eval = (v_nom_pos > 0.0)
       ? eval_candidate(v_hi, 0.0, 0.28, true)
       : EvalResult{};
-    if (v_nom_pos > 0.0 && nom_eval.feasible &&
-        nom_eval.min_cone_clr >= cfg_.preferred_cone_clearance_m &&
-        nom_eval.min_border_clr >= cfg_.preferred_border_clearance_m &&
-        s_cone_rel > cfg_.front_overhang_m + 0.22 &&
-        committed_side_ == 0)
-    {
-      // Nominal trajectory is already comfortably safe and far from cone -> minimal disturbance!
+    const bool off_corridor_safe = in.corridor.valid &&
+      ((std::abs(d_cone) - primary_r_) > hw_cone + 0.06) &&
+      (nom_eval.min_cone_clr >= 0.08);
+    const bool comfortable_nom_safe =
+      nom_eval.feasible &&
+      nom_eval.min_cone_clr >= cfg_.preferred_cone_clearance_m &&
+      nom_eval.min_border_clr >= cfg_.preferred_border_clearance_m &&
+      s_cone_rel > cfg_.front_overhang_m + 0.22;
+    const bool zero_intrusion_cone =
+      (nom_eval.min_cone_clr >= 0.12 && s_cone_rel > cfg_.front_overhang_m + 0.10) ||
+      off_corridor_safe;
+    if (v_nom_pos > 0.0 && committed_side_ == 0 && (comfortable_nom_safe || zero_intrusion_cone)) {
+      // Nominal trajectory is already comfortably safe or cone is off-corridor -> minimal disturbance!
+      blocked_votes_ = 0;
       phase_ = ConeTrajPhase::PREVIEW;
       out.phase = ConeTrajPhase::PREVIEW;
       out.override_control = (v_hi < v_nom_pos - 0.02);
@@ -735,8 +807,8 @@ public:
       return out;
     }
 
-    // Search S-curve MPC lattice across {v_hi, v_mid, v_lo} x d_off x L_la; try v_crawl only if needed
-    static constexpr std::array<double, 3> kLookaheads{0.16, 0.23, 0.32};
+    // Search S-curve MPC lattice across {v_hi, v_mid, v_lo} x d_off x L_la; early-stop on first feasible speed
+    static constexpr std::array<double, 2> kLookaheads{0.16, 0.26};
     EvalResult best_feas;
     EvalResult best_least;
     double best_least_score = -1e9;
@@ -752,10 +824,13 @@ public:
             best_feas = er;
           }
           const double cone_viol = std::max(0.0, cfg_.min_cone_clearance_m - er.min_cone_clr);
-          const double border_viol = std::max(0.0, cfg_.min_border_clearance_m - er.min_border_clr);
+          const double border_viol = std::max(0.0, eff_min_border - er.min_border_clr);
+          const bool side_flipped = (committed_side_ != 0 && er.pass_side != committed_side_);
           const double score =
-            -4.0 * cone_viol - 1.5 * border_viol +
-            0.30 * std::min(er.min_cone_clr, er.min_border_clr) -
+            -12.0 * cone_viol - 2.0 * border_viol +
+            0.35 * std::min(er.min_cone_clr, er.min_border_clr) -
+            (side_flipped ? 0.60 : 0.0) -
+            0.04 * std::abs(er.cmd_kappa - last_kappa_) -
             0.02 * std::abs(er.cmd_kappa - kappa_nom);
           if (score > best_least_score) {
             best_least_score = score;
@@ -768,20 +843,29 @@ public:
     if (v_nom_pos > 0.0) {
       for (size_t si = 0; si < 3U; ++si) {
         search_speed_idx(si);
+        if (best_feas.feasible) {
+          break;
+        }
       }
       if (!best_feas.feasible) {
         search_speed_idx(3U);  // crawl_speed fallback
       }
     }
 
-    // Check physically blocked corridor guard using true Frenet perpendicular gaps
+    // Check physically blocked corridor guard using true Frenet perpendicular gaps + multi-frame confirm
     const double car_w = 2.0 * cfg_.vehicle_half_width_m;
     const bool corridor_physically_blocked =
-      in.corridor.valid && conf_cone >= 0.62 && s_cone_rel <= 0.68 &&
+      in.corridor.valid && conf_cone >= 0.65 && s_cone_rel <= 0.62 &&
       left_gap < (car_w - 0.020) && right_gap < (car_w - 0.020) &&
       !best_feas.feasible;
 
     if (corridor_physically_blocked) {
+      blocked_votes_++;
+    } else {
+      blocked_votes_ = 0;
+    }
+
+    if (corridor_physically_blocked && blocked_votes_ >= std::max(1, cfg_.blocked_confirm_frames)) {
       phase_ = ConeTrajPhase::INFEASIBLE_STOP;
       out.phase = ConeTrajPhase::INFEASIBLE_STOP;
       out.override_control = true;
@@ -805,16 +889,20 @@ public:
       return out;
     }
 
-    const EvalResult chosen = best_feas.feasible ? best_feas : best_least;
-    if (s_cone_rel <= 0.56 && conf_cone >= 0.62 &&
-        (best_feas.feasible || cone_x <= 0.44))
+    EvalResult chosen = best_feas.feasible ? best_feas : best_least;
+    if (!best_feas.feasible && corridor_physically_blocked) {
+      chosen.speed = std::min(chosen.speed, cfg_.crawl_speed_mps);
+    }
+    if (s_cone_rel <= 0.60 && conf_cone >= 0.55 &&
+        (best_feas.feasible || cone_x <= 0.48))
     {
       if (committed_side_ == 0 || best_feas.feasible) {
         committed_side_ = chosen.pass_side;
       }
     }
 
-    phase_ = (chosen.pass_side != 0 && (cone_x <= 0.62 || !nom_eval.feasible))
+    phase_ = (phase_ == ConeTrajPhase::AVOIDING ||
+              (chosen.pass_side != 0 && (cone_x <= 0.62 || !nom_eval.feasible)))
       ? ConeTrajPhase::AVOIDING
       : ConeTrajPhase::PREVIEW;
 
@@ -928,6 +1016,7 @@ private:
   int primary_hits_{0};
   int committed_side_{0};
   int clear_votes_{0};
+  int blocked_votes_{0};
 
   bool consumed_valid_{false};
   double consumed_wx_{0.0};

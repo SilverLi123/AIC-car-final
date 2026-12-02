@@ -145,6 +145,17 @@ static void test_cone_digit_finish_channels_and_clamp()
     assert(d.speed_mps <= planner.config().max_speed_mps);
     assert(std::abs(d.speed_mps - 0.32) < 1e-4);
   }
+  // Upstream cone speed cap >= 0.32 (e.g. 0.42 m/s) must NOT be crushed to 0.32
+  {
+    DynamicSpeedPlanner planner;
+    DynamicSpeedInput in;
+    in.now_sec = 0.0;
+    in.cone_active = true;
+    in.cone_speed_cap_mps = 0.42;
+    auto d = planner.step(in);
+    assert(d.active_limiter == SpeedLimiterTag::CONE);
+    assert(std::abs(d.speed_mps - 0.42) < 1e-4);
+  }
   std::cout << "[PASS] test_cone_digit_finish_channels_and_clamp\n";
 }
 

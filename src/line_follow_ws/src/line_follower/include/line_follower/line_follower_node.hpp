@@ -427,6 +427,7 @@ private:
   double red_slew_last_yaw_{0.0};
   rclcpp::Time red_slew_last_time_;
   bool red_last_active_valid_{false};
+  bool red_last_was_zone_or_line_{false};
   rclcpp::Time red_last_active_time_;
 
   bool start_enabled_{false};

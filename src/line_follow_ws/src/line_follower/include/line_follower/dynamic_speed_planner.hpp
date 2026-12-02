@@ -43,7 +43,7 @@ struct DynamicSpeedConfig {
   double brake_margin_m{0.12};
   double digit_speed_cap_mps{0.34};
   double finish_approach_cap_mps{0.32};
-  double cone_entry_cap_mps{0.32};
+  double cone_entry_cap_mps{0.44};
   double curv_gain{4.20};
   double reverse_curve_cap_mps{0.24};
 };
@@ -130,8 +130,8 @@ public:
       std::sqrt(v_lm * v_lm + 2.0 * a_plan * d_eff), min_v, v_cruise);
 
     // 4. CONE / obstacle channel
-    const double obs_cap = (in.cone_speed_cap_mps > 0.0)
-      ? std::min(cfg_.cone_entry_cap_mps, in.cone_speed_cap_mps)
+    const double obs_cap = (in.cone_speed_cap_mps > 0.0 && in.cone_speed_cap_mps < 90.0)
+      ? in.cone_speed_cap_mps
       : cfg_.cone_entry_cap_mps;
     const double v_obs = in.cone_active
       ? std::clamp(obs_cap, min_v, v_cruise)

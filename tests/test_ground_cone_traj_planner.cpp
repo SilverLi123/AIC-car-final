@@ -1,5 +1,6 @@
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 
@@ -244,6 +245,161 @@ void test_ntp_odom_jump_resets_safely()
   std::cout << "[PASS] test_ntp_odom_jump_resets_safely\n";
 }
 
+void test_all_one_sided_sharp_curve_and_off_corridor_cone()
+{
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundCorridorTracker tracker;
+  tracker.set_homography(gh);
+  GroundConeTrajectoryPlanner planner;
+  planner.set_homography(gh);
+
+  // Warm up 2 normal frames, then sharp left curve (k=1.60) with left edge completely clipped (all one-sided!)
+  auto make_arc_slices = [&](double kappa, bool clip_left) {
+    std::array<RawRoadSlice, 7> out{};
+    const double R = 1.0 / kappa;
+    const double xs[7] = {0.26, 0.34, 0.42, 0.50, 0.58, 0.66, 0.74};
+    for (int i = 0; i < 7; ++i) {
+      const double th = std::asin(std::clamp(xs[i] / R, -0.85, 0.85));
+      const double cx = R * std::sin(th);
+      const double cy = R * (1.0 - std::cos(th));
+      // Horizontal-row road intercept along image row of cx (approximate camera row slice):
+      const double half_w_hor = 0.23 / std::max(0.45, std::cos(th));
+      double ul = 0.0, ur = 0.0, vl = 0.0, vr = 0.0;
+      ground_to_pixel(gh, cx - 0.155, cy + half_w_hor, &ul, &vl);
+      ground_to_pixel(gh, cx - 0.155, cy - half_w_hor, &ur, &vr);
+      out[i].valid = true;
+      out[i].v_img = vl;
+      out[i].left_u = clip_left ? 2.0 : std::clamp(ul, 0.0, 639.0);
+      out[i].right_u = std::clamp(ur, 0.0, 639.0);
+      out[i].left_bounded = (!clip_left) && (ul > 16.0 && ul < 620.0);
+      out[i].right_bounded = (ur > 16.0 && ur < 620.0);
+    }
+    return out;
+  };
+  for (int k = 0; k < 2; ++k) {
+    auto s0 = make_arc_slices(1.60, false);
+    tracker.update(10.0 + 0.04 * k, true, 0.02 * k, 0.0, 0.0, 0.155, s0.data(), s0.size(), 0.70, 0.40);
+  }
+  auto one_sided = make_arc_slices(1.60, true);
+  const auto cor = tracker.update(
+    10.08, true, 0.04, 0.0, 0.0, 0.155, one_sided.data(), one_sided.size(), 0.70, 0.40);
+  assert(cor.valid);
+  assert(cor.poly_count >= 5U);
+
+  // Inner-left cone on the curve: placed +0.07m inside left of arc center -> wider passage is RIGHT (side=-1)
+  double uc = 0.0, vc = 0.0;
+  const double R = 1.0 / 1.60;
+  const double th_c = std::asin(std::clamp(0.495 / R, -0.85, 0.85));
+  const double cx_cone = R * std::sin(th_c) - std::sin(th_c) * 0.07;
+  const double cy_cone = R * (1.0 - std::cos(th_c)) + std::cos(th_c) * 0.07;
+  ground_to_pixel(gh, cx_cone - 0.155, cy_cone, &uc, &vc);
+
+  ConeTrajInput in;
+  in.now_sec = 10.08;
+  in.corridor = cor;
+  in.odom_valid = true;
+  in.odom_x_m = 0.04;
+  in.odom_speed_mps = 0.40;
+  in.nominal_speed_mps = 0.40;
+  in.nominal_yaw_rps = 0.64;
+  in.num_cones = 1U;
+  in.cones[0] = {true, uc, vc, uc - 6.0, uc + 6.0};
+  const auto dec = planner.step(in);
+  assert(dec.phase == ConeTrajPhase::AVOIDING);
+  assert(dec.side == -1);
+  assert(dec.min_border_clear_m >= -0.02);
+
+  // Separate planner: off-corridor cone placed 0.35m outside outer right curve normal must stay PREVIEW/IDLE without AVOIDING
+  GroundConeTrajectoryPlanner p_off;
+  p_off.set_homography(gh);
+  double uo = 0.0, vo = 0.0;
+  const double cx_out = R * std::sin(th_c) + std::sin(th_c) * 0.35;
+  const double cy_out = R * (1.0 - std::cos(th_c)) - std::cos(th_c) * 0.35;
+  ground_to_pixel(gh, cx_out - 0.155, cy_out, &uo, &vo);
+  ConeTrajInput in_off = in;
+  in_off.cones[0] = {true, uo, vo, uo - 5.0, uo + 5.0};
+  const auto dec_off = p_off.step(in_off);
+  assert(dec_off.phase != ConeTrajPhase::AVOIDING);
+  std::cout << "[PASS] test_all_one_sided_sharp_curve_and_off_corridor_cone\n";
+}
+
+void test_multi_frame_blocked_confirm_and_performance()
+{
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  GroundCorridorTracker tracker;
+  tracker.set_homography(gh);
+  GroundConeTrajectoryPlanner planner;
+  planner.set_homography(gh);
+  auto cfg = planner.config();
+  cfg.blocked_confirm_frames = 4;
+  planner.set_config(cfg);
+
+  // Single noisy frame in a pinched corridor must NOT immediately trigger INFEASIBLE_STOP
+  auto tight = make_curved_slices(gh, 0.155, 0.0, 0.18, false);
+  const auto cor = tracker.update(20.0, true, 0.0, 0.0, 0.0, 0.155, tight.data(), tight.size(), 0.0, 0.45);
+  double uc = 0.0, vc = 0.0;
+  ground_to_pixel(gh, 0.30, 0.0, &uc, &vc);
+  ConeTrajInput in;
+  in.now_sec = 20.0;
+  in.corridor = cor;
+  in.odom_valid = true;
+  in.odom_speed_mps = 0.45;
+  in.nominal_speed_mps = 0.45;
+  in.num_cones = 1U;
+  in.cones[0] = {true, uc, vc, uc - 7.0, uc + 7.0};
+
+  for (int k = 0; k < 3; ++k) {
+    in.now_sec = 20.0 + 0.04 * k;
+    auto d = planner.step(in);
+    assert(d.phase != ConeTrajPhase::INFEASIBLE_STOP);
+  }
+  in.now_sec = 20.12;
+  auto d4 = planner.step(in);
+  assert(d4.phase == ConeTrajPhase::INFEASIBLE_STOP);
+
+  // Micro-benchmark A: 200 worst-case infeasible/blocked iterations (all 4 speeds run)
+  planner.reset();
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 200; ++i) {
+    auto c_i = tracker.update(30.0 + 0.04 * i, true, 0.01 * i, 0.0, 0.0, 0.155,
+      tight.data(), tight.size(), 0.0, 0.45);
+    in.now_sec = 30.0 + 0.04 * i;
+    in.odom_x_m = 0.01 * i;
+    in.corridor = c_i;
+    (void)planner.step(in);
+  }
+  const auto t1 = std::chrono::steady_clock::now();
+  const double ms_per_frame =
+    std::chrono::duration<double, std::milli>(t1 - t0).count() / 200.0;
+  std::cout << "[BENCH] worst-case full-lattice ms/frame = " << ms_per_frame << "\n";
+  assert(ms_per_frame < 5.0);
+
+  // Micro-benchmark B: 200 normal passable iterations (early-stop on v_hi)
+  auto wide = make_curved_slices(gh, 0.155, 0.0, 0.24, false);
+  double u_w = 0.0, v_w = 0.0;
+  ground_to_pixel(gh, 0.35, 0.04, &u_w, &v_w);
+  ConeTrajInput in_w;
+  in_w.odom_valid = true;
+  in_w.odom_speed_mps = 0.50;
+  in_w.nominal_speed_mps = 0.50;
+  in_w.num_cones = 1U;
+  in_w.cones[0] = {true, u_w, v_w, u_w - 6.0, u_w + 6.0};
+  const auto t2 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 200; ++i) {
+    planner.reset();
+    auto c_i = tracker.update(40.0 + 0.04 * i, true, 0.0, 0.0, 0.0, 0.155,
+      wide.data(), wide.size(), 0.0, 0.50);
+    in_w.now_sec = 40.0 + 0.04 * i;
+    in_w.corridor = c_i;
+    (void)planner.step(in_w);
+  }
+  const auto t3 = std::chrono::steady_clock::now();
+  const double ms_feasible =
+    std::chrono::duration<double, std::milli>(t3 - t2).count() / 200.0;
+  std::cout << "[BENCH] normal early-stop ms/frame = " << ms_feasible << "\n";
+  std::cout << "[PASS] test_multi_frame_blocked_confirm_and_performance\n";
+}
+
 }  // namespace
 
 int main()
@@ -254,6 +410,8 @@ int main()
   test_infeasible_pinch_triggers_safe_stop_never_drives_off_track();
   test_proactive_pre_braking_slows_before_close_tight_cone();
   test_ntp_odom_jump_resets_safely();
-  std::cout << "ALL 6 GROUND CONE TRAJ PLANNER TESTS PASSED.\n";
+  test_all_one_sided_sharp_curve_and_off_corridor_cone();
+  test_multi_frame_blocked_confirm_and_performance();
+  std::cout << "ALL 8 GROUND CONE TRAJ PLANNER TESTS PASSED.\n";
   return 0;
 }

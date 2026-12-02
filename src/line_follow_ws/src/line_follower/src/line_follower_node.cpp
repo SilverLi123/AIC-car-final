@@ -148,6 +148,7 @@ LineFollowerNode::LineFollowerNode()
   red_slew_last_yaw_ = 0.0;
   red_slew_last_time_ = this->now();
   red_last_active_valid_ = false;
+  red_last_was_zone_or_line_ = false;
   red_last_active_time_ = this->now();
   tjunction_narrow_frames_ = 0;
   tjunction_wall_confirm_ = 0;
@@ -431,6 +432,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("ground_cone_traj_wheelbase", 0.145);
   this->declare_parameter("ground_cone_traj_max_lat_accel", 0.40);
   this->declare_parameter("ground_cone_traj_min_speed", 0.18);
+  this->declare_parameter("ground_cone_traj_blocked_confirm_frames", 4);
 
   // 红色避障只允许减速，不允许停车。无论红线还是红锥，最低保持该前进速度。
   this->declare_parameter("red_min_forward_speed", 0.06);
@@ -729,6 +731,8 @@ void LineFollowerNode::declare_parameters()
   tcfg.max_pass_speed_mps = std::max(tcfg.min_pass_speed_mps, gcfg.max_pass_speed_mps);
   tcfg.max_yaw_rate_rps = std::max(0.40, std::min(max_yaw_rate_, gcfg.max_yaw_rate_rps));
   tcfg.rear_clear_margin_m = gcfg.rear_clear_margin_m;
+  tcfg.blocked_confirm_frames = static_cast<int>(std::clamp<int64_t>(
+    this->get_parameter("ground_cone_traj_blocked_confirm_frames").as_int(), 1, 10));
   ground_cone_traj_planner_.set_config(tcfg);
   if (enable_ground_cone_traj_planner_) {
     GroundHomography tgh = ground_cone_avoidance_.homography();
@@ -961,6 +965,8 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     red_committed_dir_ = 0;
     red_clear_frames_ = 0;
     red_turning_ = false;
+    red_last_active_valid_ = false;
+    red_last_was_zone_or_line_ = false;
     red_turn_end_time_ = this->now();
     prev_err_valid_ = false;
     filtered_d_err_ = 0.0;
@@ -1031,6 +1037,7 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     red_clear_frames_ = 0;
     red_slew_initialized_ = false;
     red_last_active_valid_ = false;
+    red_last_was_zone_or_line_ = false;
     prev_err_valid_ = false;
     filtered_d_err_ = 0.0;
     tjunction_active_ = false;
@@ -1869,22 +1876,33 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
           active_track_map_snapshot_.next_landmark_target_speed_mps;
         sp_in.finish_zone_likelihood = active_track_map_snapshot_.finish_zone_likelihood;
         sp_in.dist_to_finish_m = active_track_map_snapshot_.dist_to_finish_m;
-        sp_in.cone_active =
-          (red_committed_dir_ != 0) ||
-          (red_last_active_valid_ && (now - red_last_active_time_).seconds() <= 0.25) ||
-          (enable_ground_cone_avoidance_ &&
-           ground_cone_last_logged_phase_ != GroundConePhase::IDLE) ||
-          (enable_ground_cone_traj_planner_ && !ground_cone_traj_shadow_only_ &&
-           ground_cone_traj_planner_.last_speed_cap_mps() > 0.0);
-        if (red_cone_entry_speed > 0.0) {
-          sp_in.cone_speed_cap_mps = red_cone_entry_speed;
-        }
-        if (enable_ground_cone_traj_planner_ && !ground_cone_traj_shadow_only_ &&
-            ground_cone_traj_planner_.last_speed_cap_mps() > 0.0)
-        {
-          const double tc = ground_cone_traj_planner_.last_speed_cap_mps();
-          sp_in.cone_speed_cap_mps = (sp_in.cone_speed_cap_mps > 0.0 && sp_in.cone_speed_cap_mps < 90.0) ?
-            std::min(sp_in.cone_speed_cap_mps, tc) : tc;
+        const bool traj_owns_cones =
+          enable_ground_cone_traj_planner_ && !ground_cone_traj_shadow_only_;
+        if (traj_owns_cones) {
+          const bool traj_active_now =
+            (ground_cone_traj_planner_.phase() != ConeTrajPhase::IDLE) ||
+            (ground_cone_traj_planner_.last_speed_cap_mps() > 0.0);
+          const bool zone_line_active_now =
+            red_last_was_zone_or_line_ && red_last_active_valid_ &&
+            ((now - red_last_active_time_).seconds() <= 0.25);
+          sp_in.cone_active = traj_active_now || zone_line_active_now;
+          if (ground_cone_traj_planner_.last_speed_cap_mps() > 0.0) {
+            sp_in.cone_speed_cap_mps = ground_cone_traj_planner_.last_speed_cap_mps();
+          }
+          if (zone_line_active_now && red_cone_entry_speed > 0.0) {
+            sp_in.cone_speed_cap_mps =
+              (sp_in.cone_speed_cap_mps > 0.0 && sp_in.cone_speed_cap_mps < 90.0) ?
+              std::min(sp_in.cone_speed_cap_mps, red_cone_entry_speed) : red_cone_entry_speed;
+          }
+        } else {
+          sp_in.cone_active =
+            (red_committed_dir_ != 0) ||
+            (red_last_active_valid_ && (now - red_last_active_time_).seconds() <= 0.25) ||
+            (enable_ground_cone_avoidance_ &&
+             ground_cone_last_logged_phase_ != GroundConePhase::IDLE);
+          if (red_cone_entry_speed > 0.0) {
+            sp_in.cone_speed_cap_mps = red_cone_entry_speed;
+          }
         }
         sp_in.digit_slowdown_active =
           digit_slowdown_active_ &&
@@ -2445,6 +2463,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       publish_avoid_cmd = true;
       soft_cone_avoid_applied = !g_red_avoid.is_red_line && !g_red_avoid.is_red_zone;
       red_last_active_valid_ = true;
+      red_last_was_zone_or_line_ = (g_red_avoid.is_red_zone || g_red_avoid.is_red_line);
       red_last_active_time_ = now;
     } else if (cone_entry_preview && !blocked_by_tmerge) {
       // Apply a small, progressive steering bias while the confirmed cone is
@@ -2472,6 +2491,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       publish_avoid_cmd = true;
       soft_cone_avoid_applied = true;
       red_last_active_valid_ = true;
+      red_last_was_zone_or_line_ = (g_red_avoid.is_red_zone || g_red_avoid.is_red_line);
       red_last_active_time_ = now;
     }
   } else if (!yellow_stop_now && !tjunction_active_ && red_turning_ && now < red_turn_end_time_) {
@@ -2624,20 +2644,127 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     } else {
       std::array<RawRoadSlice, 7> raw_slices{};
       size_t n_raw_slices = 0U;
-      if (result_opt && !result_opt->road_mask.empty()) {
-        const cv::Mat & rmask = result_opt->road_mask;
-        const int rh = rmask.rows;
-        const int rw = rmask.cols;
-        const int roi_top = result_opt->roi_top;
-        static constexpr std::array<double, 7> kFracY = {0.86, 0.74, 0.62, 0.50, 0.38, 0.26, 0.14};
-        double track_cx = result_opt->line_detected ?
+      if (!frame_bgr.empty() && frame_bgr.rows >= 120 && frame_bgr.cols >= 80) {
+        const int fh = frame_bgr.rows;
+        const int rw = frame_bgr.cols;
+        const double v_scale = static_cast<double>(fh) / 480.0;
+        const int top_v = std::clamp(static_cast<int>(std::floor(240.0 * v_scale)), 0, fh - 40);
+        const int bot_v = std::clamp(static_cast<int>(std::ceil(450.0 * v_scale)), top_v + 20, fh);
+        const int sh = bot_v - top_v;
+        const cv::Mat raw_strip = frame_bgr(cv::Rect(0, top_v, rw, sh));
+
+        cv::Mat blurred_strip;
+        cv::GaussianBlur(raw_strip, blurred_strip, cv::Size(gaussian_kernel_, gaussian_kernel_), 0);
+        cv::Mat w_strip;
+        if (use_white_filter_) {
+          cv::Mat hsv_blur;
+          cv::cvtColor(blurred_strip, hsv_blur, cv::COLOR_BGR2HSV);
+          cv::inRange(
+            hsv_blur,
+            cv::Scalar(static_cast<double>(white_h_low_), 0.0, static_cast<double>(white_v_min_)),
+            cv::Scalar(static_cast<double>(white_h_high_), static_cast<double>(white_s_max_), 255.0),
+            w_strip);
+        } else {
+          cv::Mat gray_strip;
+          cv::cvtColor(blurred_strip, gray_strip, cv::COLOR_BGR2GRAY);
+          cv::threshold(
+            gray_strip, w_strip, binary_threshold_, 255,
+            invert_binary_ ? cv::THRESH_BINARY_INV : cv::THRESH_BINARY);
+        }
+        cv::morphologyEx(w_strip, w_strip, cv::MORPH_OPEN, morph_element_, cv::Point(-1, -1), 1);
+        cv::morphologyEx(
+          w_strip, w_strip, cv::MORPH_CLOSE, morph_element_, cv::Point(-1, -1), morph_iterations_);
+
+        cv::Mat hsv_raw_strip;
+        cv::cvtColor(raw_strip, hsv_raw_strip, cv::COLOR_BGR2HSV);
+        cv::Mat r1, r2, red_raw_strip, red_dil_strip;
+        cv::inRange(
+          hsv_raw_strip,
+          cv::Scalar(static_cast<double>(red_h_low_1_), static_cast<double>(red_s_min_), static_cast<double>(red_v_min_)),
+          cv::Scalar(static_cast<double>(red_h_high_1_), 255.0, 255.0), r1);
+        cv::inRange(
+          hsv_raw_strip,
+          cv::Scalar(static_cast<double>(red_h_low_2_), static_cast<double>(red_s_min_), static_cast<double>(red_v_min_)),
+          cv::Scalar(static_cast<double>(red_h_high_2_), 255.0, 255.0), r2);
+        cv::bitwise_or(r1, r2, red_raw_strip);
+        const cv::Mat k5 = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(5, 5));
+        cv::dilate(red_raw_strip, red_dil_strip, k5);
+
+        cv::Mat blue_dil_strip, blk_strip;
+        if (enable_blue_digit_bridge_) {
+          cv::Mat blue_raw_strip;
+          cv::inRange(hsv_raw_strip, cv::Scalar(90.0, 65.0, 45.0), cv::Scalar(135.0, 255.0, 255.0), blue_raw_strip);
+          const cv::Mat k3 = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+          cv::dilate(blue_raw_strip, blue_dil_strip, k3);
+          cv::inRange(hsv_raw_strip, cv::Scalar(0.0, 0.0, 0.0), cv::Scalar(180.0, 100.0, 105.0), blk_strip);
+        }
+
+        // Bridge interior red obstacles & interior blue digits inside w_strip rows
+        const int max_digit_w = static_cast<int>(0.24 * static_cast<double>(rw));
+        for (int y = 0; y < sh; ++y) {
+          const unsigned char * r_ptr = red_dil_strip.ptr<unsigned char>(y);
+          unsigned char * w_ptr = w_strip.ptr<unsigned char>(y);
+          int x = 0;
+          while (x < rw) {
+            if (r_ptr[x] == 0) { ++x; continue; }
+            const int rx0 = x;
+            while (x < rw && r_ptr[x] != 0) { ++x; }
+            const int rx1 = x - 1;
+            bool wl = false, wr = false;
+            for (int lx = std::max(0, rx0 - 16); lx < rx0; ++lx) {
+              if (w_ptr[lx] != 0) { wl = true; break; }
+            }
+            for (int rx = rx1 + 1; rx <= std::min(rw - 1, rx1 + 16); ++rx) {
+              if (w_ptr[rx] != 0) { wr = true; break; }
+            }
+            if (wl && wr) {
+              for (int bx = rx0; bx <= rx1; ++bx) w_ptr[bx] = 255;
+            }
+          }
+          if (enable_blue_digit_bridge_ && !blue_dil_strip.empty()) {
+            const unsigned char * b_ptr = blue_dil_strip.ptr<unsigned char>(y);
+            const unsigned char * k_ptr = blk_strip.ptr<unsigned char>(y);
+            x = 0;
+            while (x < rw) {
+              if (b_ptr[x] == 0) { ++x; continue; }
+              const int bx0 = x;
+              while (x < rw && b_ptr[x] != 0) { ++x; }
+              const int bx1 = x - 1;
+              if (bx1 - bx0 + 1 > max_digit_w || bx0 < 6 || bx1 > rw - 7) continue;
+              bool wl = false, wr = false;
+              int kl = 0, kr = 0;
+              for (int lx = bx0 - 6; lx < bx0; ++lx) {
+                if (w_ptr[lx] != 0) wl = true;
+                if (k_ptr[lx] != 0) kl++;
+              }
+              for (int rx = bx1 + 1; rx <= bx1 + 6; ++rx) {
+                if (w_ptr[rx] != 0) wr = true;
+                if (k_ptr[rx] != 0) kr++;
+              }
+              if (wl && wr && kl <= 2 && kr <= 2) {
+                for (int cx = bx0; cx <= bx1; ++cx) w_ptr[cx] = 255;
+              }
+            }
+          }
+        }
+
+        // Bottom-up 7-slice extraction across full ground homography depth (v = 440 .. 250)
+        static constexpr std::array<int, 7> kSliceV = {440, 404, 368, 334, 302, 274, 250};
+        double track_cx = (result_opt && result_opt->line_detected) ?
           static_cast<double>(result_opt->centroid.x) : (0.5 * static_cast<double>(rw));
-        for (size_t si = 0U; si < kFracY.size(); ++si) {
-          const int cy = std::clamp(static_cast<int>(rh * kFracY[si]), 4, std::max(4, rh - 5));
+        bool have_prev = false;
+        int prev_l = 0, prev_r = rw - 1, prev_cy = sh - 1;
+
+        for (size_t si = 0U; si < kSliceV.size(); ++si) {
+          const int v_img = std::clamp(
+            static_cast<int>(std::llround(static_cast<double>(kSliceV[si]) * v_scale)),
+            top_v + 4, bot_v - 5);
+          const int cy = v_img - top_v;
           const int y0 = std::max(0, cy - 4);
-          const int y1 = std::min(rh, cy + 5);
-          const cv::Mat band = rmask(cv::Rect(0, y0, rw, y1 - y0));
+          const int y1 = std::min(sh, cy + 5);
+          const cv::Mat band = w_strip(cv::Rect(0, y0, rw, y1 - y0));
           const int min_px = std::max(1, (y1 - y0) / 3);
+
           int best_l = -1, best_r = -1;
           double best_dist = 1e9;
           int run_l = -1;
@@ -2648,28 +2775,107 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
             } else if (!ok && run_l >= 0) {
               const int run_r = x - 1;
               if (run_r - run_l >= 18) {
-                const double rcx = 0.5 * static_cast<double>(run_l + run_r);
-                const double d = std::abs(rcx - track_cx);
-                if (d < best_dist) {
-                  best_dist = d;
-                  best_l = run_l;
-                  best_r = run_r;
+                bool cand_ok = true;
+                if (have_prev) {
+                  const int ov_l = std::max(run_l, prev_l);
+                  const int ov_r = std::min(run_r, prev_r);
+                  if (run_r < prev_l - 30 || run_l > prev_r + 30) {
+                    cand_ok = false;
+                  } else {
+                    const int mid_x = std::clamp(
+                      (ov_r >= ov_l) ? ((ov_l + ov_r) / 2) : ((run_l + run_r) / 2),
+                      4, rw - 5);
+                    const int vy0 = std::min(cy, prev_cy);
+                    const int vy1 = std::max(cy, prev_cy);
+                    int v_tot = 0, v_pass = 0;
+                    for (int vy = vy0; vy <= vy1; ++vy) {
+                      v_tot++;
+                      bool row_pass = false;
+                      for (int dx = -4; dx <= 4; dx += 4) {
+                        if (w_strip.at<unsigned char>(vy, mid_x + dx) > 0 ||
+                            red_dil_strip.at<unsigned char>(vy, mid_x + dx) > 0)
+                        {
+                          row_pass = true;
+                          break;
+                        }
+                      }
+                      if (row_pass) v_pass++;
+                    }
+                    if (v_tot > 0 && (2 * v_pass < v_tot)) {
+                      cand_ok = false;
+                    }
+                  }
+                }
+                if (cand_ok) {
+                  const double rcx = 0.5 * static_cast<double>(run_l + run_r);
+                  const double d = std::abs(rcx - track_cx);
+                  if (d < best_dist) {
+                    best_dist = d;
+                    best_l = run_l;
+                    best_r = run_r;
+                  }
                 }
               }
               run_l = -1;
             }
           }
-          if (best_l >= 0 && best_dist <= 0.35 * static_cast<double>(rw)) {
-            RawRoadSlice sl;
-            sl.valid = true;
-            sl.v_img = static_cast<double>(roi_top + cy);
-            sl.left_u = static_cast<double>(best_l);
-            sl.right_u = static_cast<double>(best_r);
-            sl.left_bounded = (best_l > 6);
-            sl.right_bounded = (best_r < rw - 7);
-            raw_slices[n_raw_slices++] = sl;
-            track_cx = 0.5 * static_cast<double>(best_l + best_r);
+
+          if (best_l < 0 || (!have_prev && best_dist > 0.35 * static_cast<double>(rw))) {
+            if (have_prev) break;
+            continue;
           }
+
+          // Reject slice edges occluded by nearby red cones or 3D cone bbox
+          bool red_near_l = false, red_near_r = false;
+          const int lx_lo = std::max(0, best_l - 14), lx_hi = std::min(rw - 1, best_l + 6);
+          const int rx_lo = std::max(0, best_r - 6), rx_hi = std::min(rw - 1, best_r + 14);
+          for (int y = y0; y < y1; ++y) {
+            const unsigned char * r_ptr = red_dil_strip.ptr<unsigned char>(y);
+            if (!red_near_l) {
+              for (int x = lx_lo; x <= lx_hi; ++x) {
+                if (r_ptr[x] > 0) { red_near_l = true; break; }
+              }
+            }
+            if (!red_near_r) {
+              for (int x = rx_lo; x <= rx_hi; ++x) {
+                if (r_ptr[x] > 0) { red_near_r = true; break; }
+              }
+            }
+          }
+          if (g_red_avoid.valid && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line) {
+            const cv::Rect & bb = g_red_avoid.bbox_img;
+            if (v_img >= bb.y - 8 && v_img <= bb.y + bb.height + 8) {
+              if (best_l >= bb.x - 10 && best_l <= bb.x + bb.width + 10) red_near_l = true;
+              if (best_r >= bb.x - 10 && best_r <= bb.x + bb.width + 10) red_near_r = true;
+            }
+            for (size_t mc = 0U; mc < g_red_avoid.num_multi_cones; ++mc) {
+              const auto & co = g_red_avoid.multi_cones[mc];
+              if (co.seen && std::abs(static_cast<double>(v_img) - co.cone_v) <= 45.0) {
+                if (best_l >= co.cone_left_u - 10.0 && best_l <= co.cone_right_u + 10.0) {
+                  red_near_l = true;
+                }
+                if (best_r >= co.cone_left_u - 10.0 && best_r <= co.cone_right_u + 10.0) {
+                  red_near_r = true;
+                }
+              }
+            }
+          }
+
+          RawRoadSlice sl;
+          sl.valid = true;
+          sl.v_img = static_cast<double>(v_img);
+          sl.left_u = static_cast<double>(best_l);
+          sl.right_u = static_cast<double>(best_r);
+          sl.left_bounded = (best_l > 12) && !red_near_l;
+          sl.right_bounded = (best_r < rw - 13) && !red_near_r;
+          if (sl.left_bounded || sl.right_bounded) {
+            raw_slices[n_raw_slices++] = sl;
+          }
+          track_cx = 0.5 * static_cast<double>(best_l + best_r);
+          prev_l = best_l;
+          prev_r = best_r;
+          prev_cy = cy;
+          have_prev = true;
         }
       }
 
@@ -2923,6 +3129,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     red_committed_dir_ = 0;
     red_slew_initialized_ = false;
     red_last_active_valid_ = false;
+    red_last_was_zone_or_line_ = false;
   }
 
   if (!yellow_stop_now &&

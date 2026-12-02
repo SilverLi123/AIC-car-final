@@ -221,12 +221,12 @@ public:
       return out;
     }
 
-    // IDLE -> ARMED gate (map likelihood, yellow count, or direct visual END on yellow line)
+    // IDLE -> ARMED gate (map likelihood or yellow_count>=arm_min_yellow_count with yellow+END)
     if (state_ == FinishStopState::IDLE) {
       const bool should_arm =
         (in.finish_zone_likelihood >= config_.arm_finish_likelihood_min) ||
-        (in.yellow_count >= config_.arm_min_yellow_count) ||
-        (in.yellow_line_detected && in.obs.valid);
+        (in.yellow_count >= config_.arm_min_yellow_count &&
+         in.yellow_line_detected && in.obs.valid);
       if (should_arm) {
         state_ = FinishStopState::ARMED;
       } else {
@@ -248,7 +248,9 @@ public:
     if (state_ == FinishStopState::ARMED) {
       if (end_lock_valid_ && confirm_hits_ >= config_.lock_confirm_frames) {
         state_ = FinishStopState::END_LOCKED;
-      } else if (in.yellow_line_detected && in.obs.valid && confirm_hits_ >= 1) {
+      } else if (in.yellow_line_detected && in.obs.valid &&
+                 confirm_hits_ >= std::max(2, config_.lock_confirm_frames))
+      {
         // Fallback immediate brake when finish yellow line coincides with first strong END observation.
         state_ = FinishStopState::BRAKING;
         brake_start_sec_ = in.now_sec;

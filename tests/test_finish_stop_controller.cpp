@@ -166,6 +166,42 @@ void test_ntp_odom_jump_immunity_and_reset()
   std::cout << "[PASS] test_ntp_odom_jump_immunity_and_reset\n";
 }
 
+void test_y2_false_arm_and_single_frame_glitch_rejected()
+{
+  FinishStopController fsc;
+  fsc.set_homography(GroundHomography::checked_default_20261030());
+
+  FinishStopInput in;
+  in.now_sec = 40.0;
+  in.odom_valid = true;
+  in.odom_speed_mps = 0.45;
+  in.nominal_speed_mps = 0.45;
+  double u = 0.0, v = 0.0;
+  ground_to_pixel_center(fsc.homography(), 0.40, &u, &v);
+  in.obs.valid = true;
+  in.obs.bar_u = u;
+  in.obs.bar_v = v;
+
+  // Case A: Yellow line #2 (yellow_count=2 < arm_min_yellow_count=3) with low map finish likelihood
+  // must stay IDLE even if obs.valid flashes true on blue-bordered digits.
+  in.yellow_count = 2;
+  in.yellow_line_detected = true;
+  in.finish_zone_likelihood = 0.0;
+  auto dec = fsc.step(in);
+  assert(dec.state == FinishStopState::IDLE);
+  assert(!dec.override_control);
+
+  // Case B: While ARMED in finish zone, a single-frame obs.valid + yellow_line_detected
+  // must NOT jump directly to BRAKING (requires >= lock_confirm_frames=2).
+  in.now_sec = 40.04;
+  in.yellow_count = 3;
+  in.finish_zone_likelihood = 0.50;
+  dec = fsc.step(in);
+  assert(dec.state == FinishStopState::ARMED);
+  assert(!dec.permanent_stopped);
+  std::cout << "[PASS] test_y2_false_arm_and_single_frame_glitch_rejected\n";
+}
+
 }  // namespace
 
 int main()
@@ -173,6 +209,7 @@ int main()
   test_early_end_lock_odom_predicted_brake_and_settle();
   test_angled_entry_heading_alignment_and_yellow_fallback();
   test_ntp_odom_jump_immunity_and_reset();
-  std::cout << "ALL 3 FINISH STOP CONTROLLER TESTS PASSED.\n";
+  test_y2_false_arm_and_single_frame_glitch_rejected();
+  std::cout << "ALL 4 FINISH STOP CONTROLLER TESTS PASSED.\n";
   return 0;
 }
