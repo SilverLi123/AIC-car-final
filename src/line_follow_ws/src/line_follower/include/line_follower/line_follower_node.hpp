@@ -18,6 +18,8 @@
 #include "line_follower/finish_stop_controller.hpp"
 #include "line_follower/fork_map_memory.hpp"
 #include "line_follower/ground_cone_avoidance.hpp"
+#include "line_follower/ground_cone_trajectory_planner.hpp"
+#include "line_follower/ground_corridor_tracker.hpp"
 #include "line_follower/line_lost_recovery.hpp"
 #include "line_follower/ring_map_memory.hpp"
 #include "line_follower/track_map_memory.hpp"
@@ -375,6 +377,17 @@ private:
   GroundConePhase ground_cone_last_logged_phase_{GroundConePhase::IDLE};
   rclcpp::Time ground_cone_last_log_time_;
 
+  // ============================================================
+  // Multi-slice Ackermann cone trajectory planner (opt-in, default false)
+  // ============================================================
+  bool enable_ground_cone_traj_planner_{false};
+  bool ground_cone_traj_shadow_only_{true};
+  std::string ground_cone_traj_state_topic_{"/ground_cone_traj/state"};
+  GroundCorridorTracker ground_corridor_tracker_{};
+  GroundConeTrajectoryPlanner ground_cone_traj_planner_{};
+  ConeTrajPhase ground_cone_traj_last_phase_{ConeTrajPhase::IDLE};
+  rclcpp::Time ground_cone_traj_last_log_time_;
+
   bool last_red_overlay_valid_{false};
   cv::Point2d last_red_center_img_{0.0, 0.0};
   cv::Point2d last_div_base_img_{0.0, 0.0};
@@ -435,6 +448,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr line_lost_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr speed_planner_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr ground_cone_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr ground_cone_traj_state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr centroid_pub_;
 
   image_transport::Subscriber image_sub_;

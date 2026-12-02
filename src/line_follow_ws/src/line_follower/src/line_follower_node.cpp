@@ -77,6 +77,8 @@ struct RedAvoidRuntime
   bool road_right_bounded{false};
   double cone_base_left_u{0.0};
   double cone_base_right_u{0.0};
+  std::array<line_follower::ConeObservation, 3> multi_cones{};
+  size_t num_multi_cones{0U};
 };
 
 RedAvoidRuntime g_red_avoid;
@@ -419,6 +421,17 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("ground_cone_lock_dist", 0.46);
   this->declare_parameter("ground_cone_preview_override", true);
 
+  // 多截面道路走廊 + 阿克曼整车轨迹规划避锥（可选开关，默认关闭）
+  this->declare_parameter("enable_ground_cone_traj_planner", false);
+  this->declare_parameter("ground_cone_traj_shadow_only", true);
+  this->declare_parameter("ground_cone_traj_state_topic", "/ground_cone_traj/state");
+  this->declare_parameter("ground_cone_traj_min_cone_clear", 0.020);
+  this->declare_parameter("ground_cone_traj_min_border_clear", 0.008);
+  this->declare_parameter("ground_cone_traj_latency_sec", 0.08);
+  this->declare_parameter("ground_cone_traj_wheelbase", 0.145);
+  this->declare_parameter("ground_cone_traj_max_lat_accel", 0.40);
+  this->declare_parameter("ground_cone_traj_min_speed", 0.18);
+
   // 红色避障只允许减速，不允许停车。无论红线还是红锥，最低保持该前进速度。
   this->declare_parameter("red_min_forward_speed", 0.06);
 
@@ -691,6 +704,52 @@ void LineFollowerNode::declare_parameters()
     }
   }
 
+  enable_ground_cone_traj_planner_ =
+    this->get_parameter("enable_ground_cone_traj_planner").as_bool();
+  ground_cone_traj_shadow_only_ =
+    this->get_parameter("ground_cone_traj_shadow_only").as_bool();
+  ground_cone_traj_state_topic_ =
+    this->get_parameter("ground_cone_traj_state_topic").as_string();
+  ConeTrajConfig tcfg;
+  tcfg.vehicle_half_width_m = gcfg.vehicle_half_width_m;
+  tcfg.front_overhang_m = gcfg.front_overhang_m;
+  tcfg.rear_overhang_m = gcfg.rear_overhang_m;
+  tcfg.wheelbase_m = std::clamp(
+    this->get_parameter("ground_cone_traj_wheelbase").as_double(), 0.08, 0.30);
+  tcfg.min_cone_clearance_m = std::clamp(
+    this->get_parameter("ground_cone_traj_min_cone_clear").as_double(), 0.005, 0.08);
+  tcfg.min_border_clearance_m = std::clamp(
+    this->get_parameter("ground_cone_traj_min_border_clear").as_double(), 0.0, 0.06);
+  tcfg.control_latency_sec = std::clamp(
+    this->get_parameter("ground_cone_traj_latency_sec").as_double(), 0.0, 0.25);
+  tcfg.max_lat_accel_mps2 = std::max(
+    0.15, this->get_parameter("ground_cone_traj_max_lat_accel").as_double());
+  tcfg.min_pass_speed_mps = std::max(
+    0.10, this->get_parameter("ground_cone_traj_min_speed").as_double());
+  tcfg.max_pass_speed_mps = std::max(tcfg.min_pass_speed_mps, gcfg.max_pass_speed_mps);
+  tcfg.max_yaw_rate_rps = std::max(0.40, std::min(max_yaw_rate_, gcfg.max_yaw_rate_rps));
+  tcfg.rear_clear_margin_m = gcfg.rear_clear_margin_m;
+  ground_cone_traj_planner_.set_config(tcfg);
+  if (enable_ground_cone_traj_planner_) {
+    GroundHomography tgh = ground_cone_avoidance_.homography();
+    if (!tgh.valid) {
+      const std::string cal_hint = ground_cone_calibration_file_.empty() ?
+        std::string("config/precision_parking/ground_checked_20261030.json") :
+        ground_cone_calibration_file_;
+      if (!tgh.load_from_json_with_search(cal_hint)) {
+        tgh = GroundHomography::checked_default_20261030();
+      }
+    }
+    ground_corridor_tracker_.set_homography(tgh);
+    ground_cone_traj_planner_.set_homography(tgh);
+    RCLCPP_INFO(
+      this->get_logger(),
+      "[GroundConeTraj] Initialized (mode=%s, hw=%.3fm, min_cone=%.3fm, min_border=%.3fm, lat=%.2fs).",
+      ground_cone_traj_shadow_only_ ? "SHADOW" : "ACTIVE",
+      tcfg.vehicle_half_width_m, tcfg.min_cone_clearance_m,
+      tcfg.min_border_clearance_m, tcfg.control_latency_sec);
+  }
+
   enable_finish_stop_controller_ =
     this->get_parameter("enable_finish_stop_controller").as_bool();
   finish_stop_shadow_only_ =
@@ -812,6 +871,11 @@ void LineFollowerNode::setup_interfaces()
       this->create_publisher<std_msgs::msg::String>(ground_cone_state_topic_, 10);
   }
   ground_cone_last_log_time_ = this->now();
+  if (enable_ground_cone_traj_planner_ && !ground_cone_traj_state_topic_.empty()) {
+    ground_cone_traj_state_pub_ =
+      this->create_publisher<std_msgs::msg::String>(ground_cone_traj_state_topic_, 10);
+  }
+  ground_cone_traj_last_log_time_ = this->now();
   centroid_pub_ = this->create_publisher<geometry_msgs::msg::Point>(line_centroid_topic_, 10);
 
   // 队列深度 1（保持 RELIABLE 与 camera.py 匹配）：始终消费最新一帧，消除 0.3s+ 图像积压延迟
@@ -923,6 +987,9 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     digit_slowdown_active_ = false;
     ground_cone_avoidance_.reset();
     ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
+    ground_corridor_tracker_.reset();
+    ground_cone_traj_planner_.reset();
+    ground_cone_traj_last_phase_ = ConeTrajPhase::IDLE;
     finish_stop_controller_.reset();
     finish_stop_last_logged_state_ = FinishStopState::IDLE;
     line_lost_recovery_.reset();
@@ -1124,6 +1191,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     // 停车等待期间不累计连续弯判定、不发布有效质心，避免起步前/终点触发数字转向。
     g_curve_assist = CurveAssistRuntime{};
     dynamic_speed_planner_.reset();
+    ground_corridor_tracker_.reset();
+    ground_cone_traj_planner_.reset();
 
     static rclcpp::Time last_log_time = this->now();
     rclcpp::Time current_time = this->now();
@@ -1206,6 +1275,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   g_red_avoid.still_blocking = false;
   g_red_avoid.risk = 0.0;
   g_red_avoid.very_close = false;
+  g_red_avoid.num_multi_cones = 0U;
 
   if (enable_red_filter_ && result_opt && result_opt->line_detected) {
     cv::Point2d line_centroid_roi(result_opt->centroid.x, result_opt->centroid.y);
@@ -1803,9 +1873,18 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
           (red_committed_dir_ != 0) ||
           (red_last_active_valid_ && (now - red_last_active_time_).seconds() <= 0.25) ||
           (enable_ground_cone_avoidance_ &&
-           ground_cone_last_logged_phase_ != GroundConePhase::IDLE);
+           ground_cone_last_logged_phase_ != GroundConePhase::IDLE) ||
+          (enable_ground_cone_traj_planner_ && !ground_cone_traj_shadow_only_ &&
+           ground_cone_traj_planner_.last_speed_cap_mps() > 0.0);
         if (red_cone_entry_speed > 0.0) {
           sp_in.cone_speed_cap_mps = red_cone_entry_speed;
+        }
+        if (enable_ground_cone_traj_planner_ && !ground_cone_traj_shadow_only_ &&
+            ground_cone_traj_planner_.last_speed_cap_mps() > 0.0)
+        {
+          const double tc = ground_cone_traj_planner_.last_speed_cap_mps();
+          sp_in.cone_speed_cap_mps = (sp_in.cone_speed_cap_mps > 0.0 && sp_in.cone_speed_cap_mps < 90.0) ?
+            std::min(sp_in.cone_speed_cap_mps, tc) : tc;
         }
         sp_in.digit_slowdown_active =
           digit_slowdown_active_ &&
@@ -1990,6 +2069,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         tjunction_wall_confirm_ = 0;
         ground_cone_avoidance_.reset();
         ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
+        ground_corridor_tracker_.reset();
+        ground_cone_traj_planner_.reset();
+        ground_cone_traj_last_phase_ = ConeTrajPhase::IDLE;
         RCLCPP_INFO(
           this->get_logger(),
           "[T-merge] Completed in %.2fs (dyaw=%.1fdeg, bot_upper_road=%.2f, yaw_cap=%d, lane_center=%d). Handing back to closed-loop.",
@@ -2175,8 +2257,11 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   bool soft_cone_avoid_applied = false;
   const double pre_avoid_nominal_speed = linear_speed;
   const double pre_avoid_nominal_yaw = yaw_rate;
+  const bool ground_traj_active_override =
+    enable_ground_cone_traj_planner_ && !ground_cone_traj_shadow_only_;
   const bool ground_owns_solid_cone =
-    enable_ground_cone_avoidance_ && !ground_cone_shadow_only_ &&
+    ((enable_ground_cone_avoidance_ && !ground_cone_shadow_only_) ||
+     ground_traj_active_override) &&
     g_red_avoid.valid && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line;
 
   if (!yellow_stop_now && !tjunction_active_ && !tjunction_completed_this_tick &&
@@ -2436,7 +2521,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     (soft_red_active && g_red_avoid.valid &&
      (g_red_avoid.is_red_zone || g_red_avoid.is_red_line)) ||
     red_turning_;
-  if (enable_ground_cone_avoidance_ && !yellow_stop_now && !tjunction_active_ &&
+  if (enable_ground_cone_avoidance_ && !ground_traj_active_override &&
+      !yellow_stop_now && !tjunction_active_ &&
       !tjunction_completed_this_tick && !ground_zone_or_line_busy)
   {
     GroundConeInput gci;
@@ -2520,6 +2606,156 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   {
     ground_cone_avoidance_.reset();
     ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
+    ground_corridor_tracker_.reset();
+    ground_cone_traj_planner_.reset();
+    ground_cone_traj_last_phase_ = ConeTrajPhase::IDLE;
+  }
+
+  // ============================================================
+  // 多截面地面走廊 + 阿克曼整车轨迹规划避锥（独立开关 enable_ground_cone_traj_planner，默认 false）
+  // ============================================================
+  if (enable_ground_cone_traj_planner_) {
+    if (yellow_stop_now || tjunction_active_ || tjunction_completed_this_tick ||
+        ground_zone_or_line_busy)
+    {
+      ground_corridor_tracker_.reset();
+      ground_cone_traj_planner_.reset();
+      ground_cone_traj_last_phase_ = ConeTrajPhase::IDLE;
+    } else {
+      std::array<RawRoadSlice, 7> raw_slices{};
+      size_t n_raw_slices = 0U;
+      if (result_opt && !result_opt->road_mask.empty()) {
+        const cv::Mat & rmask = result_opt->road_mask;
+        const int rh = rmask.rows;
+        const int rw = rmask.cols;
+        const int roi_top = result_opt->roi_top;
+        static constexpr std::array<double, 7> kFracY = {0.86, 0.74, 0.62, 0.50, 0.38, 0.26, 0.14};
+        double track_cx = result_opt->line_detected ?
+          static_cast<double>(result_opt->centroid.x) : (0.5 * static_cast<double>(rw));
+        for (size_t si = 0U; si < kFracY.size(); ++si) {
+          const int cy = std::clamp(static_cast<int>(rh * kFracY[si]), 4, std::max(4, rh - 5));
+          const int y0 = std::max(0, cy - 4);
+          const int y1 = std::min(rh, cy + 5);
+          const cv::Mat band = rmask(cv::Rect(0, y0, rw, y1 - y0));
+          const int min_px = std::max(1, (y1 - y0) / 3);
+          int best_l = -1, best_r = -1;
+          double best_dist = 1e9;
+          int run_l = -1;
+          for (int x = 0; x <= rw; ++x) {
+            const bool ok = (x < rw) && (cv::countNonZero(band.col(x)) >= min_px);
+            if (ok && run_l < 0) {
+              run_l = x;
+            } else if (!ok && run_l >= 0) {
+              const int run_r = x - 1;
+              if (run_r - run_l >= 18) {
+                const double rcx = 0.5 * static_cast<double>(run_l + run_r);
+                const double d = std::abs(rcx - track_cx);
+                if (d < best_dist) {
+                  best_dist = d;
+                  best_l = run_l;
+                  best_r = run_r;
+                }
+              }
+              run_l = -1;
+            }
+          }
+          if (best_l >= 0 && best_dist <= 0.35 * static_cast<double>(rw)) {
+            RawRoadSlice sl;
+            sl.valid = true;
+            sl.v_img = static_cast<double>(roi_top + cy);
+            sl.left_u = static_cast<double>(best_l);
+            sl.right_u = static_cast<double>(best_r);
+            sl.left_bounded = (best_l > 6);
+            sl.right_bounded = (best_r < rw - 7);
+            raw_slices[n_raw_slices++] = sl;
+            track_cx = 0.5 * static_cast<double>(best_l + best_r);
+          }
+        }
+      }
+
+      const GroundCorridor corridor = ground_corridor_tracker_.update(
+        now.seconds(), red_odom_fresh, odom_x_m_, odom_y_m_, odom_unwrapped_yaw_rad_,
+        ground_cone_traj_planner_.config().front_overhang_m,
+        raw_slices.data(), n_raw_slices,
+        pre_avoid_nominal_yaw, pre_avoid_nominal_speed);
+
+      ConeTrajInput cti;
+      cti.now_sec = now.seconds();
+      if (g_red_avoid.valid && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line) {
+        if (g_red_avoid.num_multi_cones > 0U) {
+          cti.cones = g_red_avoid.multi_cones;
+          cti.num_cones = g_red_avoid.num_multi_cones;
+        } else {
+          cti.cones[0].seen = true;
+          cti.cones[0].cone_u = g_red_avoid.bottom_img.x;
+          cti.cones[0].cone_v = g_red_avoid.bottom_img.y;
+          cti.cones[0].cone_left_u = g_red_avoid.cone_base_left_u;
+          cti.cones[0].cone_right_u = g_red_avoid.cone_base_right_u;
+          cti.num_cones = 1U;
+        }
+      }
+      cti.corridor = corridor;
+      cti.odom_valid = red_odom_fresh;
+      cti.odom_x_m = odom_x_m_;
+      cti.odom_y_m = odom_y_m_;
+      cti.odom_yaw_rad = odom_unwrapped_yaw_rad_;
+      cti.odom_speed_mps = odom_linear_speed_;
+      cti.nominal_speed_mps = pre_avoid_nominal_speed;
+      cti.nominal_yaw_rps = pre_avoid_nominal_yaw;
+      cti.map_bias_dir = active_track_map_snapshot_.red_avoid_curve_bias_dir;
+
+      const ConeTrajDecision ct_dec = ground_cone_traj_planner_.step(cti);
+      if (ground_traj_active_override) {
+        if (ct_dec.override_control) {
+          linear_speed = ct_dec.speed;
+          yaw_rate = ct_dec.yaw;
+          current_state = TrackState::TRACKING;
+          publish_avoid_cmd = true;
+          if (ct_dec.infeasible_blocked) {
+            publish_stop_cmd = true;
+            publish_avoid_cmd = false;
+          }
+        } else if (soft_red_active || cone_entry_preview || publish_avoid_cmd) {
+          linear_speed = pre_avoid_nominal_speed;
+          yaw_rate = pre_avoid_nominal_yaw;
+          publish_avoid_cmd = false;
+        }
+      }
+
+      if (ground_cone_traj_state_pub_ &&
+          (ct_dec.phase != ConeTrajPhase::IDLE ||
+           ground_cone_traj_last_phase_ != ConeTrajPhase::IDLE))
+      {
+        char tbuf[320];
+        std::snprintf(
+          tbuf, sizeof(tbuf),
+          "mode=%s phase=%s side=%d ovr=%d blk=%d x=%.2f y=%.2f cc=%.3f bc=%.3f lg=%.2f rg=%.2f v=%.2f w=%.2f cap=%.2f conf=%.2f %s",
+          ground_cone_traj_shadow_only_ ? "SHADOW" : "ACTIVE",
+          cone_traj_phase_name(ct_dec.phase),
+          ct_dec.side, ct_dec.override_control ? 1 : 0, ct_dec.infeasible_blocked ? 1 : 0,
+          ct_dec.cone_x_m, ct_dec.cone_y_m, ct_dec.min_cone_clear_m, ct_dec.min_border_clear_m,
+          ct_dec.left_gap_m, ct_dec.right_gap_m, ct_dec.speed, ct_dec.yaw,
+          ct_dec.recommended_speed_cap_mps, ct_dec.corridor_conf, ct_dec.reason);
+        std_msgs::msg::String tmsg;
+        tmsg.data = tbuf;
+        ground_cone_traj_state_pub_->publish(tmsg);
+      }
+
+      const bool t_phase_chg = (ct_dec.phase != ground_cone_traj_last_phase_);
+      const bool t_hb = (ct_dec.phase != ConeTrajPhase::IDLE) &&
+                        ((now - ground_cone_traj_last_log_time_).seconds() >= 0.40);
+      if (t_phase_chg || t_hb) {
+        RCLCPP_INFO(
+          this->get_logger(),
+          "[GroundConeTraj %s] phase=%s side=%d ovr=%d x=%.2fm y=%.2fm cc=%.3fm bc=%.3fm v=%.2f w=%.2f (%s)",
+          ground_cone_traj_shadow_only_ ? "SHADOW" : "ACTIVE",
+          cone_traj_phase_name(ct_dec.phase), ct_dec.side, ct_dec.override_control ? 1 : 0,
+          ct_dec.cone_x_m, ct_dec.cone_y_m, ct_dec.min_cone_clear_m, ct_dec.min_border_clear_m,
+          ct_dec.speed, ct_dec.yaw, ct_dec.reason);
+        ground_cone_traj_last_phase_ = ct_dec.phase;
+        ground_cone_traj_last_log_time_ = now;
+      }
+    }
   }
 
   // ============================================================
@@ -4471,6 +4707,28 @@ bool LineFollowerNode::detect_red(
   g_red_avoid.bottom_img = red_bottom_img;
   g_red_avoid.cone_base_left_u = static_cast<double>(box.x);
   g_red_avoid.cone_base_right_u = static_cast<double>(box.x + box.width);
+  if (!use_red_line && !use_red_zone) {
+    size_t mc = 0U;
+    g_red_avoid.multi_cones[mc].seen = true;
+    g_red_avoid.multi_cones[mc].cone_u = red_bottom_img.x;
+    g_red_avoid.multi_cones[mc].cone_v = red_bottom_img.y;
+    g_red_avoid.multi_cones[mc].cone_left_u = g_red_avoid.cone_base_left_u;
+    g_red_avoid.multi_cones[mc].cone_right_u = g_red_avoid.cone_base_right_u;
+    mc++;
+    for (const auto & cand : candidates) {
+      if (mc >= g_red_avoid.multi_cones.size()) break;
+      if (cand.is_line || cand.is_zone || cand.box == box) continue;
+      g_red_avoid.multi_cones[mc].seen = true;
+      g_red_avoid.multi_cones[mc].cone_u =
+        static_cast<double>(cand.box.x) + 0.5 * static_cast<double>(cand.box.width);
+      g_red_avoid.multi_cones[mc].cone_v =
+        static_cast<double>(cand.box.y + cand.box.height + roi_top);
+      g_red_avoid.multi_cones[mc].cone_left_u = static_cast<double>(cand.box.x);
+      g_red_avoid.multi_cones[mc].cone_right_u = static_cast<double>(cand.box.x + cand.box.width);
+      mc++;
+    }
+    g_red_avoid.num_multi_cones = mc;
+  }
   if (box.height >= 4) {
     int bl = roi_w, br = -1;
     const int by0 = std::max(box.y, box.y + box.height - 4);
