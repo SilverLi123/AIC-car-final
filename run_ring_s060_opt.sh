@@ -8,7 +8,7 @@ MODEL_V8="/home/sunrise/aic_car_v2_20261126/yolo/v8_yolov8s/best_modified_yolov8
 MODEL_V7="/home/sunrise/aic_car_v2_20261126/yolo/v7_frombase_yolov8s/best_modified_yolov8s_v7_frombase.bin"
 MODEL_V3="/home/sunrise/aic_car_v2_20261126/yolo/v3_yolov8n/best_modified_yolov8_v3.bin"
 
-MODE="v8"
+MODE="v9"
 MODE_SET=false
 MODEL_TAG="V8"
 YOLO_MODEL="$MODEL_V8"
@@ -21,10 +21,11 @@ usage() {
 用法：
   bash /home/sunrise/aic_car_ring_s060_opt_20261203/run_ring_s060_opt.sh [模式] [选项]
 
-Ring 地图 s060 优化版（默认 V8 提速 + Cone #2 护栏优化版 + v8_yolov8s 新模型）：
+Ring 地图 s060 优化版（默认 V9 第 2 组数字完整压过 + 第 2 环岛避障余量版 + v8_yolov8s 新模型）：
 
-模式（默认 v8）：
-  v8 / opt      YOLO_RING_S060_OPT_V8.yaml（V8：解锁无锥弯道巡航速度 0.68 m/s + 收紧 2 号红锥外侧回中护栏）
+模式（默认 v9）：
+  v9 / opt      YOLO_RING_S060_OPT_V9.yaml（V9：提前数字减速+加长直行压线锁 + 放宽第 2 环岛避障转向）
+  v8            YOLO_RING_S060_OPT_V8.yaml（V8：提速 + 2 号红锥回中护栏）
   v7            YOLO_RING_S060_OPT_V7.yaml（V7：mux 避障零延迟切入 + 避锥加固版）
   v6            YOLO_RING_S060_OPT_V6_FAST.yaml（V6 提速实验版）
   v5            YOLO_RING_S060_OPT_V5.yaml（已实车验证的 V5 稳态回退预设）
@@ -44,7 +45,7 @@ USAGE
 
 while (($#)); do
   case "$1" in
-    v8|v7|v6|v5|opt|orig)
+    v9|v8|v7|v6|v5|opt|orig)
       if [[ "$MODE_SET" == true ]]; then
         echo "重复指定模式：$1（已选择 $MODE）" >&2
         exit 2
@@ -120,10 +121,14 @@ elif [[ "$MODE" == "v7" ]]; then
   PRESET="YOLO_RING_S060_OPT_V7.yaml"
   TAG_PREFIX="RING_S060_OPT_V7"
   NOTE_VER="s060_opt_v7"
-else
+elif [[ "$MODE" == "v8" ]]; then
   PRESET="YOLO_RING_S060_OPT_V8.yaml"
   TAG_PREFIX="RING_S060_OPT_V8"
   NOTE_VER="s060_opt_v8"
+else
+  PRESET="YOLO_RING_S060_OPT_V9.yaml"
+  TAG_PREFIX="RING_S060_OPT_V9"
+  NOTE_VER="s060_opt_v9"
 fi
 
 if [[ "$FULL_BAG" == true ]]; then
