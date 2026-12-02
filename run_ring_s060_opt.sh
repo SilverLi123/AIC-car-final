@@ -8,7 +8,7 @@ MODEL_V8="/home/sunrise/aic_car_v2_20261126/yolo/v8_yolov8s/best_modified_yolov8
 MODEL_V7="/home/sunrise/aic_car_v2_20261126/yolo/v7_frombase_yolov8s/best_modified_yolov8s_v7_frombase.bin"
 MODEL_V3="/home/sunrise/aic_car_v2_20261126/yolo/v3_yolov8n/best_modified_yolov8_v3.bin"
 
-MODE="v13"
+MODE="v14"
 MODE_SET=false
 MODEL_TAG="V8"
 YOLO_MODEL="$MODEL_V8"
@@ -21,10 +21,11 @@ usage() {
 用法：
   bash /home/sunrise/aic_car_ring_s060_opt_20261203/run_ring_s060_opt.sh [模式] [选项]
 
-Ring 地图 s060 优化版（默认 V13 赛用精简高帧率+微阻尼+短黄停版 + v8_yolov8s 新模型）：
+Ring 地图 s060 优化版（默认 V14 横向加速度弯速 + 软边线数字护栏 + 黄停刹稳即走 + v8_yolov8s）：
 
-模式（默认 v13）：
-  v13 / opt     YOLO_RING_S060_OPT_V13.yaml（V13：关调试图省算力 + 压缩黄停空等至0.48s + 抑止V12转向抖动）
+模式（默认 v14）：
+  v14 / opt     YOLO_RING_S060_OPT_V14.yaml（V14：连续弯横向加速度限速 + 数字贴边软护栏 + 停稳即走黄停）
+  v13           YOLO_RING_S060_OPT_V13.yaml（V13 预设）
   v12           YOLO_RING_S060_OPT_V12.yaml（V12 冲刺快版）
   v11           YOLO_RING_S060_OPT_V11.yaml（已实车长跑验证的 V11 稳态基准预设）
   v10           YOLO_RING_S060_OPT_V10.yaml（V10 预设）
@@ -49,7 +50,7 @@ USAGE
 
 while (($#)); do
   case "$1" in
-    v13|v12|v11|v10|v9|v8|v7|v6|v5|opt|orig)
+    v14|v13|v12|v11|v10|v9|v8|v7|v6|v5|opt|orig)
       if [[ "$MODE_SET" == true ]]; then
         echo "重复指定模式：$1（已选择 $MODE）" >&2
         exit 2
@@ -145,10 +146,14 @@ elif [[ "$MODE" == "v12" ]]; then
   PRESET="YOLO_RING_S060_OPT_V12.yaml"
   TAG_PREFIX="RING_S060_OPT_V12"
   NOTE_VER="s060_opt_v12"
-else
+elif [[ "$MODE" == "v13" ]]; then
   PRESET="YOLO_RING_S060_OPT_V13.yaml"
   TAG_PREFIX="RING_S060_OPT_V13"
   NOTE_VER="s060_opt_v13"
+else
+  PRESET="YOLO_RING_S060_OPT_V14.yaml"
+  TAG_PREFIX="RING_S060_OPT_V14"
+  NOTE_VER="s060_opt_v14"
 fi
 
 if [[ "$FULL_BAG" == true ]]; then

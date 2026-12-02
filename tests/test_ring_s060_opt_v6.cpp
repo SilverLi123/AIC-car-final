@@ -5,6 +5,7 @@
 
 #include "line_follower/cmd_mux_smoother.hpp"
 #include "line_follower/ring_digit_pass.hpp"
+#include "line_follower/ring_opt_helpers.hpp"
 
 using line_follower::CmdMuxSmoother;
 using line_follower::MuxSource;
@@ -132,6 +133,34 @@ void test_clearance_forward_progress()
   assert(clr.check(p) == rd::Crossing::in_progress);
 }
 
+void test_ring_opt_helpers()
+{
+  // 1. Lateral acceleration curve speed cap: disabled passthrough vs gentle/medium/sharp curves.
+  assert(approx(line_follower::compute_lat_accel_curve_speed(1.2, 0.25, 0.0, 0.29, 0.68), 0.68));
+  assert(approx(line_follower::compute_lat_accel_curve_speed(0.10, 0.05, 0.48, 0.29, 0.68), 0.68));
+  // yaw=0.96, 2.4*0.20=0.48 -> 0.48 / 0.96 = 0.50 m/s
+  assert(approx(line_follower::compute_lat_accel_curve_speed(0.96, 0.20, 0.48, 0.29, 0.68), 0.50));
+  // Sharp apex clamped to floor
+  assert(approx(line_follower::compute_lat_accel_curve_speed(1.90, 0.35, 0.48, 0.29, 0.68), 0.29));
+
+  // 2. Soft digit edge guard: disabled passthrough, outward attenuated, inward untouched.
+  assert(approx(line_follower::apply_digit_soft_edge_guard(0.70, 0.16, 0.0, 0.0), 0.70));
+  // Near left line (lane_err > 0) turning left (+yaw): attenuated halfway in [0.10, 0.18].
+  assert(approx(line_follower::apply_digit_soft_edge_guard(0.76, 0.14, 0.10, 0.18), 0.38));
+  // Saturated at >= soft_full.
+  assert(approx(line_follower::apply_digit_soft_edge_guard(-0.76, -0.20, 0.10, 0.18), 0.0));
+  // Turning BACK toward center from right edge (lane_err=-0.18, yaw=+0.76): never attenuated!
+  assert(approx(line_follower::apply_digit_soft_edge_guard(0.76, -0.18, 0.10, 0.18), 0.76));
+
+  // 3. Clean-brake early yellow resume gating.
+  assert(!line_follower::should_early_resume_yellow_stop(true, false, true, true, 0.06, 0.10, 5, 3, 0));
+  assert(!line_follower::should_early_resume_yellow_stop(true, false, false, false, 0.06, 0.10, 5, 3, 0));
+  assert(!line_follower::should_early_resume_yellow_stop(true, false, false, true, 0.06, 0.10, 5, 3, 1));
+  assert(!line_follower::should_early_resume_yellow_stop(true, false, false, true, 0.06, 0.10, 2, 3, 0));
+  assert(!line_follower::should_early_resume_yellow_stop(true, false, false, true, 0.06, 0.04, 5, 3, 0));
+  assert(line_follower::should_early_resume_yellow_stop(true, false, false, true, 0.06, 0.06, 5, 3, 0));
+}
+
 }  // namespace
 
 int main()
@@ -140,6 +169,7 @@ int main()
   test_mux_smoother_switch_slew_and_stop_bypass();
   test_ring_digit_early_d2_selection_and_guards();
   test_clearance_forward_progress();
+  test_ring_opt_helpers();
   std::cout << "ALL_RING_S060_OPT_V6_UNIT_TESTS_PASSED\n";
   return 0;
 }

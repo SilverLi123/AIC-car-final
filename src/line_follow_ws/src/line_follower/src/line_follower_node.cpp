@@ -1,6 +1,7 @@
 #include "line_follower/line_follower_node.hpp"
 #include "line_follower/passable_gap_guidance.hpp"
 #include "line_follower/red_lat_accel_limiter.hpp"
+#include "line_follower/ring_opt_helpers.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -213,6 +214,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("yellow_v_min", 120);
   this->declare_parameter("yellow_area_ratio_threshold", 0.1);
   this->declare_parameter("yellow_stop_duration", 1.0);
+  this->declare_parameter("yellow_resume_after_brake_sec", 0.0);
   this->declare_parameter("yellow_permanent_count", 5);
   this->declare_parameter("yellow_clear_frames", 10);
   this->declare_parameter("enable_visual_finish_stop", true);
@@ -267,6 +269,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("enable_smooth_curve_speed", false);
   this->declare_parameter("curve_speed_slew_rate", 1.6);
   this->declare_parameter("curve_speed_accel_slew_rate", 0.0);
+  this->declare_parameter("curve_max_lat_accel", 0.0);
   // 岔路实验专用转向预瞄；默认关闭，未设置时保留旧控制行为。
   this->declare_parameter("enable_curve_preview_steering", false);
   this->declare_parameter("curve_preview_max_far_weight", 0.45);
@@ -473,6 +476,8 @@ void LineFollowerNode::declare_parameters()
     static_cast<int>(this->get_parameter("yellow_v_min").as_int()), 0, 255);
   yellow_area_ratio_threshold_ = this->get_parameter("yellow_area_ratio_threshold").as_double();
   yellow_stop_duration_ = this->get_parameter("yellow_stop_duration").as_double();
+  yellow_resume_after_brake_sec_ = std::max(
+    0.0, this->get_parameter("yellow_resume_after_brake_sec").as_double());
   yellow_permanent_count_ = std::max<int>(
     1, static_cast<int>(this->get_parameter("yellow_permanent_count").as_int()));
   yellow_clear_frames_required_ = std::max<int>(
@@ -1004,6 +1009,10 @@ void LineFollowerNode::reverse_brake_timer_callback()
 
   if (stop_reason != nullptr) {
     reverse_brake_active_ = false;
+    reverse_brake_stopped_cleanly_ =
+      odom_received_ && odom_age >= 0.0 && odom_age <= reverse_odom_timeout_ &&
+      odom_linear_speed_ <= reverse_cutoff_speed_;
+    reverse_brake_end_time_ = now;
     publish_cmd_vel(0.0, 0.0, true);
     RCLCPP_INFO(
       this->get_logger(), "Reverse brake ended: %s (odom_v=%.3f m/s, age=%.3f s).",
@@ -1440,6 +1449,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       // 仅由下方两层视觉终点检测（收口黑条 + 蓝底白字 END）触发 permanent_stop_。
       // yellow_line_detection_count_ 仅保留用于岔路 ┤ T-merge 解锁与日志统计。
       yellow_line_stop_active_ = true;
+      reverse_brake_stopped_cleanly_ = false;
+      yellow_stop_frames_seen_ = 0;
       digit_slowdown_active_ = false;
 
       RCLCPP_INFO(
@@ -1538,6 +1549,19 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     }
   }
 
+  if (yellow_line_stop_active_) {
+    yellow_stop_frames_seen_++;
+  }
+  const double since_brake_end =
+    (now - reverse_brake_end_time_).seconds();
+  const bool yellow_early_resume = line_follower::should_early_resume_yellow_stop(
+    yellow_line_stop_active_, permanent_stop_, reverse_brake_active_,
+    reverse_brake_stopped_cleanly_, yellow_resume_after_brake_sec_, since_brake_end,
+    yellow_stop_frames_seen_, finish_confirm_frames_, visual_finish_confirm_frames_);
+  const bool yellow_temp_stop_hold =
+    yellow_line_stop_active_ && !yellow_early_resume &&
+    since_yellow_detection < yellow_stop_duration_;
+
   // ============================================================
   // 基础控制：黄色停车 > 普通巡线 > 丢线低速继续
   // ============================================================
@@ -1546,8 +1570,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     linear_speed = 0.0;
     yaw_rate = 0.0;
     publish_stop_cmd = true;
-  } else if (yellow_line_stop_active_ &&
-             since_yellow_detection < yellow_stop_duration_)
+  } else if (yellow_temp_stop_hold)
   {
     current_state = TrackState::YELLOW_LINE_DETECTED;
     linear_speed = 0.0;
@@ -1557,15 +1580,19 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     filtered_d_err_ = 0.0;
     g_curve_assist.speed_slew_initialized = false;
   } else {
-    if (yellow_line_stop_active_ &&
-        since_yellow_detection >= yellow_stop_duration_)
+    if (yellow_line_stop_active_ && !yellow_temp_stop_hold)
     {
       yellow_line_stop_active_ = false;
+      reverse_brake_stopped_cleanly_ = false;
+      yellow_stop_frames_seen_ = 0;
       visual_finish_window_active_ = false;
       visual_finish_confirm_frames_ = 0;
       RCLCPP_INFO(
         this->get_logger(),
-        "Yellow line stop duration ended. Resuming line following.");
+        yellow_early_resume ?
+          "Yellow line clean-brake early resume (%.2f s after stop)." :
+          "Yellow line stop duration ended. Resuming line following.",
+        since_yellow_detection);
     }
 
     if (result_opt && result_opt->line_detected) {
@@ -1636,8 +1663,20 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
           std::max(0.0, this->get_parameter("sharp_curve_speed").as_double());
         const bool smooth_curve_speed =
           this->get_parameter("enable_smooth_curve_speed").as_bool();
+        const double curve_max_lat_accel = std::max(
+          0.0, this->get_parameter("curve_max_lat_accel").as_double());
 
-        if (smooth_curve_speed && sharp_curve_threshold > 0.05) {
+        if (curve_max_lat_accel > 0.0) {
+          const double floor_speed = g_curve_assist.reverse_curve_active ?
+            std::min(reverse_curve_speed, sharp_curve_speed) : sharp_curve_speed;
+          const double lat_cap = line_follower::compute_lat_accel_curve_speed(
+            yaw_cmd, g_curve_assist.curve_level, curve_max_lat_accel,
+            std::max(min_speed_, floor_speed), max_speed_);
+          speed_cmd = std::min(speed_cmd, lat_cap);
+          if (g_curve_assist.reverse_curve_active) {
+            speed_cmd = std::min(speed_cmd, reverse_curve_speed);
+          }
+        } else if (smooth_curve_speed && sharp_curve_threshold > 0.05) {
           const double floor_speed = g_curve_assist.reverse_curve_active ?
             std::min(reverse_curve_speed, sharp_curve_speed) : sharp_curve_speed;
           const double taper_start = 0.55 * sharp_curve_threshold;
@@ -1710,8 +1749,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   // 模式仲裁：黄色停车 > 丁字路口并线(T-merge) > 红色避障 > 交叉口探针 > 普通巡线
   // ============================================================
   const bool yellow_stop_now =
-    permanent_stop_ ||
-    (yellow_line_stop_active_ && since_yellow_detection < yellow_stop_duration_);
+    permanent_stop_ || yellow_temp_stop_hold;
 
   // 仅在正常行驶（已启动且非黄停）时发布不受预瞄漂移影响的稳定质心，供数字转向使用。
   if (!yellow_stop_now && result_opt && result_opt->line_detected &&
@@ -2359,8 +2397,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   // ============================================================
   // 最终安全锁：黄色停车拥有最高优先级，任何后续控制都不能覆盖
   // ============================================================
-  if (permanent_stop_ ||
-      (yellow_line_stop_active_ && since_yellow_detection < yellow_stop_duration_))
+  if (permanent_stop_ || yellow_temp_stop_hold)
   {
     current_state = TrackState::YELLOW_LINE_DETECTED;
     linear_speed = 0.0;

@@ -172,6 +172,7 @@ private:
   int yellow_v_min_{120};
   double yellow_area_ratio_threshold_{0.1};
   double yellow_stop_duration_{1.0};
+  double yellow_resume_after_brake_sec_{0.0};
   int yellow_permanent_count_{5};
 
   // 可选反向辅助制动；默认关闭。反向速度使用负值，脉冲由新鲜 Odom 截止。
@@ -183,6 +184,7 @@ private:
   double reverse_abort_speed_{0.01};
   double reverse_odom_timeout_{0.15};
   bool reverse_brake_active_{false};
+  bool reverse_brake_stopped_cleanly_{false};
   bool odom_received_{false};
   double odom_linear_speed_{0.0};
   double odom_angular_z_{0.0};
@@ -194,6 +196,8 @@ private:
   double odom_unwrapped_yaw_rad_{0.0};
   rclcpp::Time odom_receive_time_;
   rclcpp::Time reverse_brake_start_time_;
+  rclcpp::Time reverse_brake_end_time_{0, 0, RCL_ROS_TIME};
+  int yellow_stop_frames_seen_{0};
 
   // 新增：同一条实体黄线只计数一次
   bool yellow_line_latched_{false};

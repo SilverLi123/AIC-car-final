@@ -20,6 +20,7 @@
 #include <std_msgs/msg/string.hpp>
 
 #include "line_follower/ring_digit_pass.hpp"
+#include "line_follower/ring_opt_helpers.hpp"
 #include "line_follower/track_digit_decision.hpp"
 
 namespace ring_digit = line_follower::ring_digit;
@@ -215,6 +216,10 @@ private:
       declare_parameter<double>("ring_digit_roll_lock_sec", 0.30), 0.10, 0.60);
     ring_roll_lock_dist_m_ = std::clamp(
       declare_parameter<double>("ring_digit_roll_lock_dist_m", 0.0), 0.0, 0.35);
+    ring_soft_edge_start_ = std::clamp(
+      declare_parameter<double>("ring_digit_soft_edge_start", 0.0), 0.0, 0.40);
+    ring_soft_edge_full_ = std::clamp(
+      declare_parameter<double>("ring_digit_soft_edge_full", 0.0), 0.0, 0.45);
     const auto odom_topic = declare_parameter<std::string>("ring_digit_odom_topic", "/odom");
     ring_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic, rclcpp::SensorDataQoS(), [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
@@ -1023,8 +1028,11 @@ private:
     const double steer_error = v >= 0.60 * 480.0 ?
       ring_digit::damped_error(error, ring_target_rate_) : error;
     ring_cmd_.linear.x = ring_pass_speed_;
-    ring_cmd_.angular.z = std::clamp(
+    ring_approach_raw_yaw_ = std::clamp(
       turn_direction_sign_ * steer_error * 4.5, -max_yaw_rate_, max_yaw_rate_);
+    ring_cmd_.angular.z = line_follower::apply_digit_soft_edge_guard(
+      ring_approach_raw_yaw_, last_centroid_norm_x_ - 0.50,
+      ring_soft_edge_start_, ring_soft_edge_full_);
   }
 
   void update_ring_target(
@@ -1173,12 +1181,22 @@ private:
           RCLCPP_INFO(get_logger(),
             "[ring digit rolling] digit=%d rear_travel_m=%.3f (bottom-exit fallback cx=%.2f cy=%.2f)",
             ring_selected_digit_, goal + ring_rear_offset_, ring_target_x_, ring_target_y_);
-          cmd_pub_->publish(ring_cmd_);
+          if (!ring_crossing_) {
+      ring_cmd_.angular.z = line_follower::apply_digit_soft_edge_guard(
+        ring_approach_raw_yaw_, last_centroid_norm_x_ - 0.50,
+        ring_soft_edge_start_, ring_soft_edge_full_);
+    }
+    cmd_pub_->publish(ring_cmd_);
           return;
         }
       }
       end_ring_pass("target lost before alignment");
       return;
+    }
+    if (!ring_crossing_) {
+      ring_cmd_.angular.z = line_follower::apply_digit_soft_edge_guard(
+        ring_approach_raw_yaw_, last_centroid_norm_x_ - 0.50,
+        ring_soft_edge_start_, ring_soft_edge_full_);
     }
     cmd_pub_->publish(ring_cmd_);
   }
@@ -1314,6 +1332,9 @@ private:
   double ring_pass_speed_{0.22};
   double ring_roll_lock_sec_{0.30};
   double ring_roll_lock_dist_m_{0.0};
+  double ring_soft_edge_start_{0.0};
+  double ring_soft_edge_full_{0.0};
+  double ring_approach_raw_yaw_{0.0};
   std::deque<TimedOdom> ring_odom_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ring_odom_sub_;
   bool ring_pass_active_{false};
