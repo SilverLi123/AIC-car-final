@@ -29,7 +29,7 @@ inline int choose(const std::vector<Candidate> & candidates, double y_ref)
   };
   const auto pair_peer = [](const Candidate & c) {
     return (c.confident_votes >= 1 || c.total_votes >= 2) && c.share >= 0.50 &&
-           c.confidence >= 0.35 && c.cx >= 0.05 && c.cx <= 0.95;
+           c.confidence >= 0.35 && c.cx >= 0.01 && c.cx <= 0.99;
   };
   double nearest_pair = -1.0;
   int selected = -1;
@@ -61,6 +61,20 @@ inline int choose(const std::vector<Candidate> & candidates, double y_ref)
       if (a.cy + b.cy > nearest_pair) {
         nearest_pair = a.cy + b.cy;
         selected = static_cast<int>(w_idx);
+      }
+    }
+  }
+  // Conservative solo fallback for bend-occluded D2 pairs where the peer exits camera FOV.
+  if (selected < 0) {
+    double best_cy = -1.0;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      const auto & c = candidates[i];
+      if (c.digit >= 8 && c.confident_votes >= 5 && c.share >= 0.80 &&
+          c.confidence >= 0.75 && c.cy >= 0.62 && c.cx >= 0.15 && c.cx <= 0.85 &&
+          c.cy > best_cy)
+      {
+        best_cy = c.cy;
+        selected = static_cast<int>(i);
       }
     }
   }

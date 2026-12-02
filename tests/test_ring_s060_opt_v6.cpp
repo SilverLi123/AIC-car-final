@@ -87,6 +87,25 @@ void test_ring_digit_early_d2_selection_and_guards()
     {8, 0.80, 0.56, 0.45, 0.50, 1, 2},
   };
   assert(rd::choose(weak_winner, 0.58) == -1);
+
+  // Border peer at cx=0.02 paired with 8 at cx=0.27 should select 8.
+  std::vector<rd::Candidate> border_peer = {
+    {7, 0.02, 0.58, 0.49, 0.60, 2, 3},
+    {8, 0.27, 0.55, 0.71, 0.80, 3, 4},
+  };
+  assert(rd::choose(border_peer, 0.62) == 1);
+
+  // Solo rock-solid 8 in-lane (peer occluded out of FOV) should select 8.
+  std::vector<rd::Candidate> solo_8 = {
+    {8, 0.26, 0.63, 0.85, 0.90, 6, 6},
+  };
+  assert(rd::choose(solo_8, 0.62) == 0);
+
+  // Solo non-max digit (e.g., 6) must NOT trigger solo fallback.
+  std::vector<rd::Candidate> solo_6 = {
+    {6, 0.26, 0.63, 0.85, 0.90, 6, 6},
+  };
+  assert(rd::choose(solo_6, 0.62) == -1);
 }
 
 void test_clearance_forward_progress()
