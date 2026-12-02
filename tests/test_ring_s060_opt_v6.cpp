@@ -36,25 +36,29 @@ void test_mux_smoother_switch_slew_and_stop_bypass()
   const auto l1 = smoother.apply(MuxSource::Low, 1.00, 0.66, 0.20);
   assert(approx(l1.linear_x, 0.66) && approx(l1.angular_z, 0.20));
 
-  // Switch Low -> High: clamped during handoff window (dt=0.05 -> max_dv=0.11, max_dw=0.25).
+  // Switch Low -> High: deceleration passes immediately (zero brake lag), yaw ramps smoothly
+  // (dt=0.05 -> max_dw=0.25).
   const auto h1 = smoother.apply(MuxSource::High, 1.05, 0.34, -0.80);
-  assert(approx(h1.linear_x, 0.55) && approx(h1.angular_z, -0.05));
+  assert(approx(h1.linear_x, 0.34) && approx(h1.angular_z, -0.05));
 
-  // Switch High -> Low after straight roll ends: clamped smoothly back toward follower.
+  // Switch High -> Low after straight roll ends: upward speed & yaw clamp smoothly back to follower.
   const auto h2 = smoother.apply(MuxSource::High, 1.30, 0.34, 0.00);
   assert(approx(h2.linear_x, 0.34) && approx(h2.angular_z, 0.00));
 
   const auto l2 = smoother.apply(MuxSource::Low, 1.35, 0.66, 1.20);
   assert(approx(l2.linear_x, 0.45) && approx(l2.angular_z, 0.25));
 
-  // Avoid -> Low also enters handoff window cleanly.
-  const auto av1 = smoother.apply(MuxSource::Avoid, 1.70, 0.25, -0.90);
-  assert(approx(av1.linear_x, 0.55) || av1.linear_x <= 0.66);
-  const auto av2 = smoother.apply(MuxSource::Avoid, 2.00, 0.25, -0.90);
-  assert(approx(av2.linear_x, 0.25) && approx(av2.angular_z, -0.90));
-  const auto l3 = smoother.apply(MuxSource::Low, 2.04, 0.66, 0.60);
-  // dt=0.04 -> max_dv=0.088, max_dw=0.20
-  assert(approx(l3.linear_x, 0.338) && approx(l3.angular_z, -0.70));
+  // Low -> Avoid passes immediately with ZERO entry lag on linear braking and dodge yaw.
+  const auto av1 = smoother.apply(MuxSource::Avoid, 1.70, 0.26, -1.10);
+  assert(approx(av1.linear_x, 0.26) && approx(av1.angular_z, -1.10));
+
+  // Avoid -> Low enters smooth handoff (dt=0.04 -> max_dv=0.088, max_dw=0.20).
+  const auto l3 = smoother.apply(MuxSource::Low, 1.74, 0.64, 0.60);
+  assert(approx(l3.linear_x, 0.348) && approx(l3.angular_z, -0.90));
+
+  // Low -> Blend also passes immediately with ZERO lag even while a Low handoff is active.
+  const auto bl1 = smoother.apply(MuxSource::Blend, 1.78, 0.28, -0.95);
+  assert(approx(bl1.linear_x, 0.28) && approx(bl1.angular_z, -0.95));
 
   // Stop command bypasses handoff immediately with zero slew clamp and resets handoff window.
   const auto st = smoother.apply(MuxSource::Stop, 2.05, -0.40, 0.00);
