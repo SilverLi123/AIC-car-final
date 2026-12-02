@@ -1,3 +1,21 @@
+# Handoff（2026-12-02 14:19 轻量按需走廊切片 + 发卡弯曲率上限放开）
+
+> **重要声明**：基于实车 `FORK_CONE_TRAJ_ACTIVE_V2_20261202_135217` 录包分析定位并完成优化，已在车端完成 `Release` 编译；**本轮代码改动后尚未再次实车跑圈路测**，仅完成了本地 18 项 C++ 单测、蒙特卡洛仿真、31 项 Python 单测、离线双包回放及车端编译验证。
+
+### 本轮修复内容
+1. **放开低速发卡弯曲率上限（解决 Post-Y3 外侧红锥处 `w=1.35 rad/s` 顶死导致轻微蹭线）**：
+   - [`ground_cone_trajectory_planner.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ground_cone_trajectory_planner.hpp)：`ConeTrajConfig::max_kappa_inv_m` 从 `5.20` 提升至 `6.80`，`max_kappa_rate_inv_ms` 从 `14.0` 提升至 `18.0`。
+2. **两段式按需轻量化走廊提取（大幅降低巡线/避障帧额外 OpenCV 开销）**：
+   - [`line_follower_node.cpp`](src/line_follow_ws/src/line_follower/src/line_follower_node.cpp)：无红锥且规划器处于 `IDLE` 时直接复用 `result_opt->road_mask`（零额外模糊/HSV/形态学）；仅在见到红锥或避障未结束时对 7 条 `5px` 细带（35 行，相对前版 `210×640` 减少 6 倍像素量且去掉 `GaussianBlur` 与形态学操作）做单次 HSV 扫描与 5 点纵向连通校验。
+
+### 本地与车端验证（最后一次代码修改后）
+- **C++17 全量单测（`-O2 -Wall -Wextra -Werror`，零警告）**：18/18 PASS（[`test_ground_cone_traj_planner.cpp`](tests/test_ground_cone_traj_planner.cpp) `8/8 PASS`，host `worst-case = 0.21 ms/frame`、`normal = 0.16 ms/frame`）。
+- **闭环蒙特卡洛（[`test_cone_avoidance_montecarlo.cpp`](tests/test_cone_avoidance_montecarlo.cpp)）**：Suite A（240 场景）**`collisions = 3/240 (1.2%)`、`border_clips = 1/240 (0.4%)`、`off_track = 0`、`stop_false = 0`**；Suite B（20 阻塞场景）`20/20 INFEASIBLE_STOP`。
+- **Python 一致性与离线 Bag 验证**：`unittest` `31/31 OK (3.774s)`；`tools/offline_verify_cone_traj.py` 全部 PASS。
+- **车端编译与 V3 启动配置**：`colcon build --packages-select line_follower --cmake-args -DCMAKE_BUILD_TYPE=Release` 通过（`4m03s`），已生成并校验 `/tmp/fork_cone_traj_active_v3.yaml`（`min_border_clear=0.012`, `lat=0.09`, `blocked_confirm_frames=4`）。
+
+---
+
 # Handoff（2026-12-02 13:48 实包问题收敛：走廊全深提取 + ARM 耗时 3.5× 优化 + CONE/Y2 修复）
 
 > **重要声明**：全部代码改动已合入 `main` 并已在车端（`sunrise@172.20.10.3:/home/sunrise/aic_car_v2_20261126`）完成 `Release` 模式 `colcon build --packages-select line_follower` 与 ARM 微基准实测；以下指标来自本地离线仿真/录包回放及车端离线单测基准，**尚未进行本轮改后的实车跑圈路测**。原有冻结基线与预设（`YOLO_RING_BASE.yaml`、`YOLO_FORK_BASE.yaml`、`YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml` 等）均未修改，`enable_ground_cone_traj_planner` 与 `ground_cone_traj_shadow_only` 默认安全开关保持不变。

@@ -44,8 +44,8 @@ struct ConeTrajConfig {
   double control_latency_sec{0.08};
   double rollout_dt_sec{0.04};
   double max_horizon_sec{1.30};
-  double max_kappa_inv_m{5.20};
-  double max_kappa_rate_inv_ms{14.0};
+  double max_kappa_inv_m{6.80};
+  double max_kappa_rate_inv_ms{18.0};
   double max_yaw_rate_rps{2.00};
   double max_yaw_slew_rps2{9.5};
   double max_lat_accel_mps2{0.40};

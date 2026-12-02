@@ -2644,132 +2644,228 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     } else {
       std::array<RawRoadSlice, 7> raw_slices{};
       size_t n_raw_slices = 0U;
-      if (!frame_bgr.empty() && frame_bgr.rows >= 120 && frame_bgr.cols >= 80) {
+      const bool need_full_depth_corridor =
+        (g_red_avoid.valid && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line) ||
+        (ground_cone_traj_planner_.phase() != ConeTrajPhase::IDLE);
+
+      if (!need_full_depth_corridor) {
+        // Fast idle warm-up: reuse already-computed result_opt->road_mask (zero extra blur/HSV/morph)
+        if (result_opt && !result_opt->road_mask.empty()) {
+          const cv::Mat & rmask = result_opt->road_mask;
+          const int rh = rmask.rows;
+          const int rw = rmask.cols;
+          const int roi_top = result_opt->roi_top;
+          static constexpr std::array<double, 3> kIdleFracY = {0.78, 0.50, 0.22};
+          double track_cx = result_opt->line_detected ?
+            static_cast<double>(result_opt->centroid.x) : (0.5 * static_cast<double>(rw));
+          std::vector<int> col_cnt(static_cast<size_t>(rw), 0);
+          for (size_t si = 0U; si < kIdleFracY.size(); ++si) {
+            const int cy = std::clamp(static_cast<int>(rh * kIdleFracY[si]), 2, std::max(2, rh - 3));
+            const int y0 = std::max(0, cy - 2);
+            const int y1 = std::min(rh, cy + 3);
+            std::fill(col_cnt.begin(), col_cnt.end(), 0);
+            for (int y = y0; y < y1; ++y) {
+              const uint8_t * ptr = rmask.ptr<uint8_t>(y);
+              for (int x = 0; x < rw; ++x) {
+                if (ptr[x] > 0) col_cnt[static_cast<size_t>(x)]++;
+              }
+            }
+            int best_l = -1, best_r = -1;
+            double best_dist = 1e9;
+            int run_l = -1;
+            for (int x = 0; x <= rw; ++x) {
+              const bool ok = (x < rw) && (col_cnt[static_cast<size_t>(x)] >= 2);
+              if (ok && run_l < 0) {
+                run_l = x;
+              } else if (!ok && run_l >= 0) {
+                const int run_r = x - 1;
+                if (run_r - run_l >= 18) {
+                  const double rcx = 0.5 * static_cast<double>(run_l + run_r);
+                  const double d = std::abs(rcx - track_cx);
+                  if (d < best_dist) {
+                    best_dist = d;
+                    best_l = run_l;
+                    best_r = run_r;
+                  }
+                }
+                run_l = -1;
+              }
+            }
+            if (best_l >= 0 && best_dist <= 0.35 * static_cast<double>(rw)) {
+              RawRoadSlice sl;
+              sl.valid = true;
+              sl.v_img = static_cast<double>(roi_top + cy);
+              sl.left_u = static_cast<double>(best_l);
+              sl.right_u = static_cast<double>(best_r);
+              sl.left_bounded = (best_l > 12);
+              sl.right_bounded = (best_r < rw - 13);
+              if (sl.left_bounded || sl.right_bounded) {
+                raw_slices[n_raw_slices++] = sl;
+              }
+              track_cx = 0.5 * static_cast<double>(best_l + best_r);
+            }
+          }
+        }
+      } else if (!frame_bgr.empty() && frame_bgr.rows >= 120 && frame_bgr.cols >= 80) {
+        // Active cone-visible path: 7 thin 5px horizontal bands (35 rows total, 1 HSV pass per band, zero morph/blur)
         const int fh = frame_bgr.rows;
         const int rw = frame_bgr.cols;
         const double v_scale = static_cast<double>(fh) / 480.0;
-        const int top_v = std::clamp(static_cast<int>(std::floor(240.0 * v_scale)), 0, fh - 40);
-        const int bot_v = std::clamp(static_cast<int>(std::ceil(450.0 * v_scale)), top_v + 20, fh);
-        const int sh = bot_v - top_v;
-        const cv::Mat raw_strip = frame_bgr(cv::Rect(0, top_v, rw, sh));
-
-        cv::Mat blurred_strip;
-        cv::GaussianBlur(raw_strip, blurred_strip, cv::Size(gaussian_kernel_, gaussian_kernel_), 0);
-        cv::Mat w_strip;
-        if (use_white_filter_) {
-          cv::Mat hsv_blur;
-          cv::cvtColor(blurred_strip, hsv_blur, cv::COLOR_BGR2HSV);
-          cv::inRange(
-            hsv_blur,
-            cv::Scalar(static_cast<double>(white_h_low_), 0.0, static_cast<double>(white_v_min_)),
-            cv::Scalar(static_cast<double>(white_h_high_), static_cast<double>(white_s_max_), 255.0),
-            w_strip);
-        } else {
-          cv::Mat gray_strip;
-          cv::cvtColor(blurred_strip, gray_strip, cv::COLOR_BGR2GRAY);
-          cv::threshold(
-            gray_strip, w_strip, binary_threshold_, 255,
-            invert_binary_ ? cv::THRESH_BINARY_INV : cv::THRESH_BINARY);
-        }
-        cv::morphologyEx(w_strip, w_strip, cv::MORPH_OPEN, morph_element_, cv::Point(-1, -1), 1);
-        cv::morphologyEx(
-          w_strip, w_strip, cv::MORPH_CLOSE, morph_element_, cv::Point(-1, -1), morph_iterations_);
-
-        cv::Mat hsv_raw_strip;
-        cv::cvtColor(raw_strip, hsv_raw_strip, cv::COLOR_BGR2HSV);
-        cv::Mat r1, r2, red_raw_strip, red_dil_strip;
-        cv::inRange(
-          hsv_raw_strip,
-          cv::Scalar(static_cast<double>(red_h_low_1_), static_cast<double>(red_s_min_), static_cast<double>(red_v_min_)),
-          cv::Scalar(static_cast<double>(red_h_high_1_), 255.0, 255.0), r1);
-        cv::inRange(
-          hsv_raw_strip,
-          cv::Scalar(static_cast<double>(red_h_low_2_), static_cast<double>(red_s_min_), static_cast<double>(red_v_min_)),
-          cv::Scalar(static_cast<double>(red_h_high_2_), 255.0, 255.0), r2);
-        cv::bitwise_or(r1, r2, red_raw_strip);
-        const cv::Mat k5 = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(5, 5));
-        cv::dilate(red_raw_strip, red_dil_strip, k5);
-
-        cv::Mat blue_dil_strip, blk_strip;
-        if (enable_blue_digit_bridge_) {
-          cv::Mat blue_raw_strip;
-          cv::inRange(hsv_raw_strip, cv::Scalar(90.0, 65.0, 45.0), cv::Scalar(135.0, 255.0, 255.0), blue_raw_strip);
-          const cv::Mat k3 = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
-          cv::dilate(blue_raw_strip, blue_dil_strip, k3);
-          cv::inRange(hsv_raw_strip, cv::Scalar(0.0, 0.0, 0.0), cv::Scalar(180.0, 100.0, 105.0), blk_strip);
-        }
-
-        // Bridge interior red obstacles & interior blue digits inside w_strip rows
         const int max_digit_w = static_cast<int>(0.24 * static_cast<double>(rw));
-        for (int y = 0; y < sh; ++y) {
-          const unsigned char * r_ptr = red_dil_strip.ptr<unsigned char>(y);
-          unsigned char * w_ptr = w_strip.ptr<unsigned char>(y);
-          int x = 0;
-          while (x < rw) {
-            if (r_ptr[x] == 0) { ++x; continue; }
-            const int rx0 = x;
-            while (x < rw && r_ptr[x] != 0) { ++x; }
-            const int rx1 = x - 1;
-            bool wl = false, wr = false;
-            for (int lx = std::max(0, rx0 - 16); lx < rx0; ++lx) {
-              if (w_ptr[lx] != 0) { wl = true; break; }
-            }
-            for (int rx = rx1 + 1; rx <= std::min(rw - 1, rx1 + 16); ++rx) {
-              if (w_ptr[rx] != 0) { wr = true; break; }
-            }
-            if (wl && wr) {
-              for (int bx = rx0; bx <= rx1; ++bx) w_ptr[bx] = 255;
+        static constexpr std::array<int, 7> kSliceV = {440, 404, 368, 334, 302, 274, 250};
+
+        std::vector<uint8_t> w_cnt(static_cast<size_t>(rw), 0U);
+        std::vector<uint8_t> col_white(static_cast<size_t>(rw), 0U);
+        std::vector<uint8_t> col_red(static_cast<size_t>(rw), 0U);
+        std::vector<uint8_t> col_red_dil(static_cast<size_t>(rw), 0U);
+        std::vector<uint8_t> col_blue(static_cast<size_t>(rw), 0U);
+        std::vector<uint8_t> col_blue_dil(static_cast<size_t>(rw), 0U);
+        std::vector<uint8_t> col_blk(static_cast<size_t>(rw), 0U);
+        cv::Mat band_hsv;
+
+        double track_cx = (result_opt && result_opt->line_detected) ?
+          static_cast<double>(result_opt->centroid.x) : (0.5 * static_cast<double>(rw));
+        bool have_prev = false;
+        int prev_l = 0, prev_r = rw - 1, prev_v = fh - 1;
+
+        for (size_t si = 0U; si < kSliceV.size(); ++si) {
+          const int v_img = std::clamp(
+            static_cast<int>(std::llround(static_cast<double>(kSliceV[si]) * v_scale)),
+            2, fh - 3);
+          const int y0 = std::max(0, v_img - 2);
+          const int y1 = std::min(fh, v_img + 3);
+          const int bh = y1 - y0;
+          cv::cvtColor(frame_bgr(cv::Rect(0, y0, rw, bh)), band_hsv, cv::COLOR_BGR2HSV);
+
+          std::fill(w_cnt.begin(), w_cnt.end(), 0U);
+          std::fill(col_red.begin(), col_red.end(), 0U);
+          std::fill(col_red_dil.begin(), col_red_dil.end(), 0U);
+          if (enable_blue_digit_bridge_) {
+            std::fill(col_blue.begin(), col_blue.end(), 0U);
+            std::fill(col_blue_dil.begin(), col_blue_dil.end(), 0U);
+            std::fill(col_blk.begin(), col_blk.end(), 0U);
+          }
+
+          for (int y = 0; y < bh; ++y) {
+            const cv::Vec3b * hsv_ptr = band_hsv.ptr<cv::Vec3b>(y);
+            const cv::Vec3b * bgr_ptr = frame_bgr.ptr<cv::Vec3b>(y0 + y);
+            for (int x = 0; x < rw; ++x) {
+              const int h = static_cast<int>(hsv_ptr[x][0]);
+              const int s = static_cast<int>(hsv_ptr[x][1]);
+              const int v = static_cast<int>(hsv_ptr[x][2]);
+
+              bool is_w = false;
+              if (use_white_filter_) {
+                is_w = (h >= white_h_low_ && h <= white_h_high_ &&
+                        s <= white_s_max_ && v >= white_v_min_);
+              } else {
+                const int b = static_cast<int>(bgr_ptr[x][0]);
+                const int g = static_cast<int>(bgr_ptr[x][1]);
+                const int r = static_cast<int>(bgr_ptr[x][2]);
+                const int gray_v = (29 * b + 150 * g + 77 * r) >> 8;
+                is_w = invert_binary_ ?
+                  (static_cast<double>(gray_v) <= binary_threshold_) :
+                  (static_cast<double>(gray_v) >= binary_threshold_);
+              }
+              if (is_w) {
+                w_cnt[static_cast<size_t>(x)]++;
+              }
+
+              const bool is_r =
+                ((h >= red_h_low_1_ && h <= red_h_high_1_) ||
+                 (h >= red_h_low_2_ && h <= red_h_high_2_)) &&
+                (s >= red_s_min_) && (v >= red_v_min_);
+              if (is_r) {
+                col_red[static_cast<size_t>(x)] = 1U;
+              }
+
+              if (enable_blue_digit_bridge_) {
+                if (h >= 90 && h <= 135 && s >= 65 && v >= 45) {
+                  col_blue[static_cast<size_t>(x)] = 1U;
+                }
+                if (s <= 100 && v <= 105) {
+                  col_blk[static_cast<size_t>(x)] = 1U;
+                }
+              }
             }
           }
-          if (enable_blue_digit_bridge_ && !blue_dil_strip.empty()) {
-            const unsigned char * b_ptr = blue_dil_strip.ptr<unsigned char>(y);
-            const unsigned char * k_ptr = blk_strip.ptr<unsigned char>(y);
-            x = 0;
+
+          const uint8_t min_w = static_cast<uint8_t>(std::max(1, (bh * 2) / 5));
+          for (int x = 0; x < rw; ++x) {
+            col_white[static_cast<size_t>(x)] = (w_cnt[static_cast<size_t>(x)] >= min_w) ? 1U : 0U;
+            if (col_red[static_cast<size_t>(x)] != 0U) {
+              const int x0 = std::max(0, x - 3);
+              const int x1 = std::min(rw - 1, x + 3);
+              for (int dx = x0; dx <= x1; ++dx) {
+                col_red_dil[static_cast<size_t>(dx)] = 1U;
+              }
+            }
+          }
+
+          // 1D interior red bridging
+          {
+            int x = 0;
             while (x < rw) {
-              if (b_ptr[x] == 0) { ++x; continue; }
+              if (col_red_dil[static_cast<size_t>(x)] == 0U) { ++x; continue; }
+              const int rx0 = x;
+              while (x < rw && col_red_dil[static_cast<size_t>(x)] != 0U) { ++x; }
+              const int rx1 = x - 1;
+              bool wl = false, wr = false;
+              for (int lx = std::max(0, rx0 - 16); lx < rx0; ++lx) {
+                if (col_white[static_cast<size_t>(lx)] != 0U) { wl = true; break; }
+              }
+              for (int rx = rx1 + 1; rx <= std::min(rw - 1, rx1 + 16); ++rx) {
+                if (col_white[static_cast<size_t>(rx)] != 0U) { wr = true; break; }
+              }
+              if (wl && wr) {
+                for (int bx = rx0; bx <= rx1; ++bx) {
+                  col_white[static_cast<size_t>(bx)] = 1U;
+                }
+              }
+            }
+          }
+
+          // 1D interior blue digit bridging
+          if (enable_blue_digit_bridge_) {
+            for (int x = 0; x < rw; ++x) {
+              if (col_blue[static_cast<size_t>(x)] != 0U) {
+                const int x0 = std::max(0, x - 2);
+                const int x1 = std::min(rw - 1, x + 2);
+                for (int dx = x0; dx <= x1; ++dx) {
+                  col_blue_dil[static_cast<size_t>(dx)] = 1U;
+                }
+              }
+            }
+            int x = 0;
+            while (x < rw) {
+              if (col_blue_dil[static_cast<size_t>(x)] == 0U) { ++x; continue; }
               const int bx0 = x;
-              while (x < rw && b_ptr[x] != 0) { ++x; }
+              while (x < rw && col_blue_dil[static_cast<size_t>(x)] != 0U) { ++x; }
               const int bx1 = x - 1;
               if (bx1 - bx0 + 1 > max_digit_w || bx0 < 6 || bx1 > rw - 7) continue;
               bool wl = false, wr = false;
               int kl = 0, kr = 0;
               for (int lx = bx0 - 6; lx < bx0; ++lx) {
-                if (w_ptr[lx] != 0) wl = true;
-                if (k_ptr[lx] != 0) kl++;
+                if (col_white[static_cast<size_t>(lx)] != 0U) wl = true;
+                if (col_blk[static_cast<size_t>(lx)] != 0U) kl++;
               }
               for (int rx = bx1 + 1; rx <= bx1 + 6; ++rx) {
-                if (w_ptr[rx] != 0) wr = true;
-                if (k_ptr[rx] != 0) kr++;
+                if (col_white[static_cast<size_t>(rx)] != 0U) wr = true;
+                if (col_blk[static_cast<size_t>(rx)] != 0U) kr++;
               }
               if (wl && wr && kl <= 2 && kr <= 2) {
-                for (int cx = bx0; cx <= bx1; ++cx) w_ptr[cx] = 255;
+                for (int cx = bx0; cx <= bx1; ++cx) {
+                  col_white[static_cast<size_t>(cx)] = 1U;
+                }
               }
             }
           }
-        }
-
-        // Bottom-up 7-slice extraction across full ground homography depth (v = 440 .. 250)
-        static constexpr std::array<int, 7> kSliceV = {440, 404, 368, 334, 302, 274, 250};
-        double track_cx = (result_opt && result_opt->line_detected) ?
-          static_cast<double>(result_opt->centroid.x) : (0.5 * static_cast<double>(rw));
-        bool have_prev = false;
-        int prev_l = 0, prev_r = rw - 1, prev_cy = sh - 1;
-
-        for (size_t si = 0U; si < kSliceV.size(); ++si) {
-          const int v_img = std::clamp(
-            static_cast<int>(std::llround(static_cast<double>(kSliceV[si]) * v_scale)),
-            top_v + 4, bot_v - 5);
-          const int cy = v_img - top_v;
-          const int y0 = std::max(0, cy - 4);
-          const int y1 = std::min(sh, cy + 5);
-          const cv::Mat band = w_strip(cv::Rect(0, y0, rw, y1 - y0));
-          const int min_px = std::max(1, (y1 - y0) / 3);
 
           int best_l = -1, best_r = -1;
           double best_dist = 1e9;
           int run_l = -1;
           for (int x = 0; x <= rw; ++x) {
-            const bool ok = (x < rw) && (cv::countNonZero(band.col(x)) >= min_px);
+            const bool ok = (x < rw) && (col_white[static_cast<size_t>(x)] != 0U);
             if (ok && run_l < 0) {
               run_l = x;
             } else if (!ok && run_l >= 0) {
@@ -2782,26 +2878,36 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
                   if (run_r < prev_l - 30 || run_l > prev_r + 30) {
                     cand_ok = false;
                   } else {
+                    // Fast 5-point vertical continuity probe directly on frame_bgr
                     const int mid_x = std::clamp(
                       (ov_r >= ov_l) ? ((ov_l + ov_r) / 2) : ((run_l + run_r) / 2),
                       4, rw - 5);
-                    const int vy0 = std::min(cy, prev_cy);
-                    const int vy1 = std::max(cy, prev_cy);
-                    int v_tot = 0, v_pass = 0;
-                    for (int vy = vy0; vy <= vy1; ++vy) {
-                      v_tot++;
+                    int v_pass = 0;
+                    for (int k = 1; k <= 5; ++k) {
+                      const int py = std::clamp(prev_v + ((v_img - prev_v) * k) / 6, 0, fh - 1);
+                      const cv::Vec3b * prow = frame_bgr.ptr<cv::Vec3b>(py);
                       bool row_pass = false;
                       for (int dx = -4; dx <= 4; dx += 4) {
-                        if (w_strip.at<unsigned char>(vy, mid_x + dx) > 0 ||
-                            red_dil_strip.at<unsigned char>(vy, mid_x + dx) > 0)
-                        {
+                        const cv::Vec3b & px = prow[mid_x + dx];
+                        const int b = static_cast<int>(px[0]);
+                        const int g = static_cast<int>(px[1]);
+                        const int r = static_cast<int>(px[2]);
+                        const int mn = std::min(b, std::min(g, r));
+                        const int mx = std::max(b, std::max(g, r));
+                        const bool white_ish = use_white_filter_
+                          ? (mn >= 90 && (mx - mn) <= 68)
+                          : (invert_binary_ ?
+                             (((29 * b + 150 * g + 77 * r) >> 8) <= binary_threshold_) :
+                             (((29 * b + 150 * g + 77 * r) >> 8) >= binary_threshold_));
+                        const bool red_ish = (r >= 90 && r > g + 25 && r > b + 25);
+                        if (white_ish || red_ish) {
                           row_pass = true;
                           break;
                         }
                       }
                       if (row_pass) v_pass++;
                     }
-                    if (v_tot > 0 && (2 * v_pass < v_tot)) {
+                    if (v_pass < 3) {
                       cand_ok = false;
                     }
                   }
@@ -2829,18 +2935,11 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
           bool red_near_l = false, red_near_r = false;
           const int lx_lo = std::max(0, best_l - 14), lx_hi = std::min(rw - 1, best_l + 6);
           const int rx_lo = std::max(0, best_r - 6), rx_hi = std::min(rw - 1, best_r + 14);
-          for (int y = y0; y < y1; ++y) {
-            const unsigned char * r_ptr = red_dil_strip.ptr<unsigned char>(y);
-            if (!red_near_l) {
-              for (int x = lx_lo; x <= lx_hi; ++x) {
-                if (r_ptr[x] > 0) { red_near_l = true; break; }
-              }
-            }
-            if (!red_near_r) {
-              for (int x = rx_lo; x <= rx_hi; ++x) {
-                if (r_ptr[x] > 0) { red_near_r = true; break; }
-              }
-            }
+          for (int x = lx_lo; x <= lx_hi; ++x) {
+            if (col_red_dil[static_cast<size_t>(x)] != 0U) { red_near_l = true; break; }
+          }
+          for (int x = rx_lo; x <= rx_hi; ++x) {
+            if (col_red_dil[static_cast<size_t>(x)] != 0U) { red_near_r = true; break; }
           }
           if (g_red_avoid.valid && !g_red_avoid.is_red_zone && !g_red_avoid.is_red_line) {
             const cv::Rect & bb = g_red_avoid.bbox_img;
@@ -2874,7 +2973,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
           track_cx = 0.5 * static_cast<double>(best_l + best_r);
           prev_l = best_l;
           prev_r = best_r;
-          prev_cy = cy;
+          prev_v = v_img;
           have_prev = true;
         }
       }
