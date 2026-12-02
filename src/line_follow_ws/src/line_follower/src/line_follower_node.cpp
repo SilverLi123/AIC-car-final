@@ -1366,7 +1366,10 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
           }
           const bool very_close_valid =
             red_very_close && (!red_enable_intrusion_scaling || red_intrusion_factor > 0.15);
-          trigger_gate = (red_in_corridor || very_close_valid || g_red_avoid.is_red_zone);
+          const bool red_zone_gate =
+            g_red_avoid.is_red_zone &&
+            (!red_enable_intrusion_scaling || red_in_corridor || red_intrusion_factor >= 0.20);
+          trigger_gate = (red_in_corridor || very_close_valid || red_zone_gate);
         }
 
         if (vote_confirmed &&

@@ -55,14 +55,16 @@ line_follower_node:
     reverse_curve_speed: 0.34
     sharp_curve_threshold: 0.36
     sharp_curve_speed: 0.37
+    enable_smooth_curve_speed: true
+    curve_speed_slew_rate: 1.5
     enable_curve_preview_steering: true
     curve_preview_max_far_weight: 0.64
     curve_preview_yaw_slew_rate: 7.8
     enable_post_yellow_curve_profile: true
     post_yellow_curve_start_count: 3
-    post_yellow_curve_kp: 4.65
-    post_yellow_sharp_curve_threshold: 0.12
-    post_yellow_sharp_curve_speed: 0.23
+    post_yellow_curve_kp: 3.95
+    post_yellow_sharp_curve_threshold: 0.22
+    post_yellow_sharp_curve_speed: 0.26
     post_yellow_base_far_weight: 0.44
     post_yellow_max_far_weight: 0.65
     enable_red_filter: true
@@ -91,14 +93,14 @@ line_follower_node:
     red_corridor_half_width_ratio: 0.36
     red_soft_curve_yaw_limit: 0.32
     red_lane_keep_min_factor: 0.70
-    red_edge_guard_start_error: 0.16
-    red_edge_guard_full_error: 0.32
+    red_edge_guard_start_error: 0.12
+    red_edge_guard_full_error: 0.24
     red_edge_guard_min_repulsion: 0.12
     enable_red_zone_cluster: true
     red_zone_min_width_ratio: 0.1
     red_zone_min_pixels: 120
-    red_zone_near_ratio: 0.19
-    red_zone_soft_yaw: 0.16
+    red_zone_near_ratio: 0.34
+    red_zone_soft_yaw: 0.10
     red_latch_clear_frames: 7
     red_soft_speed: 0.48
     red_min_forward_speed: 0.26
@@ -106,9 +108,9 @@ line_follower_node:
     red_predictive_max_lat_accel: 0.42
     red_enable_intrusion_scaling: true
     red_cone_clear_margin: 0.09
-    red_zone_clear_margin: 0.11
+    red_zone_clear_margin: 0.24
     red_intrusion_full_ratio: 0.30
-    red_zone_return_yaw_limit: 0.48
+    red_zone_return_yaw_limit: 0.75
     red_cone_return_yaw_limit: 0.78
     red_cone_close_no_return_ratio: 1.0
     red_close_suppress_excess_edge: false
@@ -135,7 +137,7 @@ line_follower_node:
     publish_debug_image: true
     enable_visual_finish_stop: true
     finish_black_bar_min_cov: 0.72
-    finish_end_blue_min_ratio: 0.70
+    finish_end_blue_min_ratio: 0.58
     finish_end_min_blobs: 2
     finish_end_min_height: 28
     finish_end_min_transitions: 7
