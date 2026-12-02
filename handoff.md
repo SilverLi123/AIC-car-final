@@ -1,3 +1,75 @@
+# Handoff（2026-12-02 12:55 多截面走廊 + 阿克曼整车避锥规划增量版）
+
+> **重要声明**：本节全部算法验证、蒙特卡洛闭环仿真（240+20 场景）、C++/Python 回归单测与离线 Bag 回放均在 **Mac 开发机离线完成（非实车路测）**。新规划器开关 `enable_ground_cone_traj_planner` **默认关闭（`false`）**、默认处于 **Shadow 模式（`ground_cone_traj_shadow_only: true`）**，未改动任何现役基线 YAML（`YOLO_RING_BASE.yaml`、`YOLO_FORK_BASE.yaml`、`YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml`）或原有 `GroundConeAvoidance` 基线。
+
+## 0. 多截面走廊 + 阿克曼整车轨迹规划避锥（`GroundCorridorTracker` + `GroundConeTrajectoryPlanner`）
+
+- **前序冻结基线 Tag**：`baseline/pre-cone-traj-planner-20261202` -> Commit `69d0ec4`（含 V10 终点蓝底比率 `0.58`、红区柔和入弯约束、`enable_smooth_curve_speed: true`；原有 `GroundConeAvoidance` 保持不动）
+- **核心代码提交**：`067c372`（`feat(cone-planner): add multi-slice GroundCorridorTracker and Ackermann GroundConeTrajectoryPlanner`）
+- **测试与离线验证提交**：`24a118a`（`test(cone-planner): add Monte Carlo benchmark and dual-bag offline verifier`）
+- **文档提交**：本提交（`docs(handoff): document GroundConeTrajectoryPlanner and Shadow-to-Active acceptance`）
+
+### 核心设计与参数（默认全部关闭 / Shadow）
+
+| 组件 / 文件 | 核心职责 | ROS 参数与默认值（`line_follower_node.cpp`） |
+| --- | --- | --- |
+| [`ground_corridor_tracker.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ground_corridor_tracker.hpp) | 7 截面地面投影 + 垂直道路宽度异常鲁棒 EMA + `odom` 历史轨迹重构（含 `0.45m` NTP 跳变抑制）+ 单侧裁边法向重建 + Frenet 弧长折线 `project_point` / `point_at_s` | 跟随 `ground_cone_calibration_file`（回退 `checked_default_20261030`） |
+| [`ground_cone_trajectory_planner.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ground_cone_trajectory_planner.hpp) | 最多 3 锥追踪 + 距离/车速/80ms 延迟前瞻预减速 + Frenet 对齐阿克曼 S 弯 MPC 晶格搜索 + 精确 2D OBB-圆锥间隙 + 6 点车体包络边界检查 + 不可行双侧卡死保护 `INFEASIBLE_STOP` + 余弦平滑回正 | `enable_ground_cone_traj_planner: false`<br>`ground_cone_traj_shadow_only: true`<br>`ground_cone_traj_state_topic: "/ground_cone_traj/state"`<br>`ground_cone_traj_min_cone_clear: 0.020`<br>`ground_cone_traj_min_border_clear: 0.008`<br>`ground_cone_traj_latency_sec: 0.08`<br>`ground_cone_traj_wheelbase: 0.145`<br>`ground_cone_traj_max_lat_accel: 0.40`<br>`ground_cone_traj_min_speed: 0.18` |
+
+### 离线与仿真验证成绩（非实车路测）
+
+1. **全量 C++17 / Python 回归**：`tests/test_*.cpp` 全部 **18/18 零警告通过**（含新增 [`test_ground_cone_traj_planner.cpp`](tests/test_ground_cone_traj_planner.cpp) `6/6 PASS` 与原 [`test_ground_cone_avoidance.cpp`](tests/test_ground_cone_avoidance.cpp) `16/16 PASS`）；`python3 -m unittest discover -s tests -p 'test_*.py' -v` 全部 **31/31 OK**。
+2. **闭环随机蒙特卡洛对拍（[`test_cone_avoidance_montecarlo.cpp`](tests/test_cone_avoidance_montecarlo.cpp)，80ms 控制延迟 + ±2.5px 噪声 + 8% 丢帧 + 4 种几何）**：
+   - **No-Cone 巡线校验**：4 种几何 × 2 方向 0 压线、0 冲出。
+   - **Suite A（240 组随机可通行可见红锥）**：
+     - Legacy 单截面 `GroundConeAvoidance`：`collisions = 90/240 (37.5%)`（直道 `37` / 缓弯 `31` / 急弯 `6` / S 弯 `16`），`border_clips = 2/240 (0.8%)`，`off_track = 0`
+     - New `GroundConeTrajectoryPlanner`：**`collisions = 4/240 (1.7%)`**（直道 **`0/60`** / 缓弯 **`0/60`** / 急弯 `3/60` / S 弯 `1/60`），**`border_clips = 1/240 (0.4%)`**，`off_track = 0`，`stop_false = 0`（碰撞率相对基线下降 **22.5 倍**）。
+   - **Suite B（20 组故意卡死窄道）**：`INFEASIBLE_STOP = 20/20`，`collisions = 0`，`off_track = 0`（绝不向赛道外强行绕行压线）。
+3. **双图 ROS Bag 与缓存帧离线回放（[`offline_verify_cone_traj.py`](tools/offline_verify_cone_traj.py)）**：
+   - `RING_EXP3 Clipped-Curve Replay`（复现内弯裁边 bug）：`traj_right_side_locks = 7/7`，`traj_feasible_frames = 10/10`，`width_est = 0.480m`。
+   - `Fork V4 (.db3)`：`465` 帧，`cor_valid = 458 (98.5%)`，`road_w = [0.467, 0.512]m`，`false_blk = 0`。
+   - `Fork V9 (.db3)`：`518` 帧，`cor_valid = 389 (75.1%)`，`road_w = [0.439, 0.501]m`，`false_blk = 0`。
+   - `Real Recorded Cache (20261024)`：`255` 帧，`cor_valid = 239 (93.7%)`，`road_w = [0.460, 0.460]m`，`false_blk = 0`。
+
+### 分级上车验证命令（Shadow → Active，不改仓库基线 YAML）
+
+> 每次启动前先确认默认基线行为完全受控，先跑 1 圈 **Shadow** 观测 `/ground_cone_traj/state`，确认选侧、预减速与间隙估算合理后，再切 **Active** 实车接管。
+
+- **Ring（环岛）阶段 1 — Shadow 观测（零接管，仅记录 `/ground_cone_traj/state`）**：
+  ```bash
+  cd /home/sunrise/aic_car_v2_20261126 && \
+  cp src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml /tmp/ring_cone_traj_shadow.yaml && \
+  printf "\n    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: true\n" >> /tmp/ring_cone_traj_shadow.yaml && \
+  bash src/scripts/start_line_following.sh --map ring --params /tmp/ring_cone_traj_shadow.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag RING_CONE_TRAJ_SHADOW
+  ```
+- **Ring（环岛）阶段 2 — Active 接管**：
+  ```bash
+  cd /home/sunrise/aic_car_v2_20261126 && \
+  cp src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml /tmp/ring_cone_traj_active.yaml && \
+  printf "\n    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: false\n" >> /tmp/ring_cone_traj_active.yaml && \
+  bash src/scripts/start_line_following.sh --map ring --params /tmp/ring_cone_traj_active.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag RING_CONE_TRAJ_ACTIVE
+  ```
+- **Fork（岔路）阶段 1 — Shadow 观测**：
+  ```bash
+  cd /home/sunrise/aic_car_v2_20261126 && \
+  cp src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml /tmp/fork_cone_traj_shadow.yaml && \
+  printf "\n    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: true\n" >> /tmp/fork_cone_traj_shadow.yaml && \
+  bash src/scripts/start_line_following.sh --map fork --params /tmp/fork_cone_traj_shadow.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag FORK_CONE_TRAJ_SHADOW
+  ```
+- **Fork（岔路）阶段 2 — Active 接管**：
+  ```bash
+  cd /home/sunrise/aic_car_v2_20261126 && \
+  cp src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml /tmp/fork_cone_traj_active.yaml && \
+  printf "\n    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: false\n" >> /tmp/fork_cone_traj_active.yaml && \
+  bash src/scripts/start_line_following.sh --map fork --params /tmp/fork_cone_traj_active.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag FORK_CONE_TRAJ_ACTIVE
+  ```
+
+### 秒级回退方法
+- **运行时零代码回退**：直接使用原始预设 `YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml` / `YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml`（默认 `enable_ground_cone_traj_planner: false`）。
+- **源码回退**：`git revert 24a118a 067c372` 或 `git checkout baseline/pre-cone-traj-planner-20261202` 后在车端重编 `colcon build --packages-select line_follower --cmake-args -DCMAKE_BUILD_TYPE=Release`。
+
+---
+
 # Handoff（2026-12-02 02:10 四模块离线开发版）
 
 > **重要声明**：以下全部代码、单元测试与 ROS Bag 回放验证均在 Mac 开发机离线完成（**非实车测试**），未触动现有实车基线 YAML，也未部署到实车。四个模块开关全部 **默认关闭（`false`）**，在不显式开启时与冻结基线行为完全一致。
