@@ -266,6 +266,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("sharp_curve_speed", 0.20);
   this->declare_parameter("enable_smooth_curve_speed", false);
   this->declare_parameter("curve_speed_slew_rate", 1.6);
+  this->declare_parameter("curve_speed_accel_slew_rate", 0.0);
   // 岔路实验专用转向预瞄；默认关闭，未设置时保留旧控制行为。
   this->declare_parameter("enable_curve_preview_steering", false);
   this->declare_parameter("curve_preview_max_far_weight", 0.45);
@@ -1660,7 +1661,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
           0.3, this->get_parameter("curve_speed_slew_rate").as_double());
         if (g_curve_assist.speed_slew_initialized) {
           const double dt = clamp((now - g_curve_assist.last_speed_time).seconds(), 0.005, 0.15);
-          const double max_up = slew * dt;
+          const double accel_slew = this->get_parameter("curve_speed_accel_slew_rate").as_double();
+          const double up_slew = (accel_slew > 0.0) ? std::max(0.3, accel_slew) : slew;
+          const double max_up = up_slew * dt;
           const double max_down = 1.4 * slew * dt;
           speed_cmd = clamp(
             speed_cmd,

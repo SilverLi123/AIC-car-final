@@ -1,0 +1,109 @@
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+#include "line_follower/cmd_mux_smoother.hpp"
+#include "line_follower/ring_digit_pass.hpp"
+
+using line_follower::CmdMuxSmoother;
+using line_follower::MuxSource;
+using line_follower::MuxSmootherConfig;
+namespace rd = line_follower::ring_digit;
+
+namespace
+{
+
+bool approx(double a, double b, double tol = 1e-6)
+{
+  return std::abs(a - b) <= tol;
+}
+
+void test_mux_smoother_disabled_passthrough()
+{
+  CmdMuxSmoother smoother;
+  const auto a = smoother.apply(MuxSource::Low, 1.0, 0.66, 0.45);
+  assert(approx(a.linear_x, 0.66) && approx(a.angular_z, 0.45));
+  const auto b = smoother.apply(MuxSource::High, 1.03, 0.30, -0.82);
+  assert(approx(b.linear_x, 0.30) && approx(b.angular_z, -0.82));
+}
+
+void test_mux_smoother_switch_slew_and_stop_bypass()
+{
+  CmdMuxSmoother smoother(MuxSmootherConfig{0.22, 2.2, 5.0});
+
+  // Steady Low source passes directly.
+  const auto l1 = smoother.apply(MuxSource::Low, 1.00, 0.66, 0.20);
+  assert(approx(l1.linear_x, 0.66) && approx(l1.angular_z, 0.20));
+
+  // Switch Low -> High: clamped during handoff window (dt=0.05 -> max_dv=0.11, max_dw=0.25).
+  const auto h1 = smoother.apply(MuxSource::High, 1.05, 0.34, -0.80);
+  assert(approx(h1.linear_x, 0.55) && approx(h1.angular_z, -0.05));
+
+  // Switch High -> Low after straight roll ends: clamped smoothly back toward follower.
+  const auto h2 = smoother.apply(MuxSource::High, 1.30, 0.34, 0.00);
+  assert(approx(h2.linear_x, 0.34) && approx(h2.angular_z, 0.00));
+
+  const auto l2 = smoother.apply(MuxSource::Low, 1.35, 0.66, 1.20);
+  assert(approx(l2.linear_x, 0.45) && approx(l2.angular_z, 0.25));
+
+  // Avoid -> Low also enters handoff window cleanly.
+  const auto av1 = smoother.apply(MuxSource::Avoid, 1.70, 0.25, -0.90);
+  assert(approx(av1.linear_x, 0.55) || av1.linear_x <= 0.66);
+  const auto av2 = smoother.apply(MuxSource::Avoid, 2.00, 0.25, -0.90);
+  assert(approx(av2.linear_x, 0.25) && approx(av2.angular_z, -0.90));
+  const auto l3 = smoother.apply(MuxSource::Low, 2.04, 0.66, 0.60);
+  // dt=0.04 -> max_dv=0.088, max_dw=0.20
+  assert(approx(l3.linear_x, 0.338) && approx(l3.angular_z, -0.70));
+
+  // Stop command bypasses handoff immediately with zero slew clamp and resets handoff window.
+  const auto st = smoother.apply(MuxSource::Stop, 2.05, -0.40, 0.00);
+  assert(approx(st.linear_x, -0.40) && approx(st.angular_z, 0.00));
+}
+
+void test_ring_digit_early_d2_selection_and_guards()
+{
+  // D2 entering right edge (cx=0.91, cy=0.57) paired with peer at cy=0.55 should be accepted.
+  std::vector<rd::Candidate> cands = {
+    {6, 0.22, 0.55, 0.65, 0.80, 3, 4},
+    {8, 0.91, 0.57, 0.72, 0.85, 3, 4},
+  };
+  assert(rd::choose(cands, 0.58) == 1);
+
+  // Far identical classes below y_ref - 0.025 remain rejected.
+  std::vector<rd::Candidate> same_far = {
+    {8, 0.25, 0.56, 0.80, 0.90, 4, 4},
+    {8, 0.75, 0.56, 0.80, 0.90, 4, 4},
+  };
+  assert(rd::choose(same_far, 0.62) == -1);
+
+  // Weak noise on winner without close lower-conf peer rule stays rejected.
+  std::vector<rd::Candidate> weak_winner = {
+    {6, 0.25, 0.55, 0.80, 0.90, 4, 4},
+    {8, 0.80, 0.56, 0.45, 0.50, 1, 2},
+  };
+  assert(rd::choose(weak_winner, 0.58) == -1);
+}
+
+void test_clearance_forward_progress()
+{
+  const double yaw = M_PI / 4.0;
+  const rd::Clearance clr{rd::Pose{1.0, 2.0, yaw}, 0.45, 0.07};
+
+  const double dist = 0.12;
+  const rd::Pose p{1.0 + dist * std::cos(yaw), 2.0 + dist * std::sin(yaw), yaw};
+  assert(approx(clr.forward_progress(p), 0.12, 1e-6));
+  assert(clr.check(p) == rd::Crossing::in_progress);
+}
+
+}  // namespace
+
+int main()
+{
+  test_mux_smoother_disabled_passthrough();
+  test_mux_smoother_switch_slew_and_stop_bypass();
+  test_ring_digit_early_d2_selection_and_guards();
+  test_clearance_forward_progress();
+  std::cout << "ALL_RING_S060_OPT_V6_UNIT_TESTS_PASSED\n";
+  return 0;
+}

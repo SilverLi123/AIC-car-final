@@ -5,6 +5,8 @@
 #include <geometry_msgs/msg/twist.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include "line_follower/cmd_mux_smoother.hpp"
+
 class CmdMuxNode : public rclcpp::Node
 {
 public:
@@ -36,6 +38,15 @@ public:
 
     // 兼容历史参数文件里残留的 session_cooldown 字段
     this->declare_parameter<double>("session_cooldown", 2.0);
+
+    handoff_duration_sec_ = std::max(
+      0.0, this->declare_parameter<double>("handoff_duration_sec", 0.0));
+    handoff_linear_slew_rate_ = std::max(
+      0.0, this->declare_parameter<double>("handoff_linear_slew_rate", 0.0));
+    handoff_angular_slew_rate_ = std::max(
+      0.0, this->declare_parameter<double>("handoff_angular_slew_rate", 0.0));
+    smoother_.set_config(line_follower::MuxSmootherConfig{
+      handoff_duration_sec_, handoff_linear_slew_rate_, handoff_angular_slew_rate_});
 
     const auto now = this->now();
     last_stop_time_ = now;
@@ -72,11 +83,12 @@ public:
     RCLCPP_INFO(
       get_logger(),
       "Cmd mux: stop='%s'(%.2fs) > avoid/high blend=%.2f > avoid='%s'(%.2fs) > "
-      "high='%s'(%.2fs) > low='%s' -> output='%s'",
+      "high='%s'(%.2fs) > low='%s' -> output='%s' (handoff=%.2fs lin=%.2f ang=%.2f)",
       stop_topic_.c_str(), stop_timeout_, high_avoid_blend_weight_,
       avoid_topic_.c_str(), avoid_timeout_,
       high_topic_.c_str(), high_timeout_,
-      low_topic_.c_str(), output_topic_.c_str());
+      low_topic_.c_str(), output_topic_.c_str(),
+      handoff_duration_sec_, handoff_linear_slew_rate_, handoff_angular_slew_rate_);
   }
 
 private:
@@ -101,7 +113,7 @@ private:
     last_stop_msg_ = *msg;
     last_stop_time_ = this->now();
     has_stop_ = true;
-    publish(msg);
+    publish_smoothed(line_follower::MuxSource::Stop, last_stop_time_, *msg);
   }
 
   // Update the active source and publish the current arbitration result.
@@ -133,7 +145,7 @@ private:
     const geometry_msgs::msg::Twist * low_fallback = nullptr)
   {
     if (stop_active(now)) {
-      publish_value(last_stop_msg_);
+      publish_smoothed(line_follower::MuxSource::Stop, now, last_stop_msg_);
       return;
     }
     if (avoid_active(now) && high_active(now)) {
@@ -145,37 +157,38 @@ private:
         combined.angular.z =
           (1.0 - high_avoid_blend_weight_) * last_high_msg_.angular.z +
           high_avoid_blend_weight_ * last_avoid_msg_.angular.z;
-        publish_value(combined);
+        publish_smoothed(line_follower::MuxSource::Blend, now, combined);
       } else {
-        publish_value(last_avoid_msg_);
+        publish_smoothed(line_follower::MuxSource::Avoid, now, last_avoid_msg_);
       }
       return;
     }
     if (avoid_active(now)) {
-      publish_value(last_avoid_msg_);
+      publish_smoothed(line_follower::MuxSource::Avoid, now, last_avoid_msg_);
       return;
     }
     if (high_active(now)) {
-      publish_value(last_high_msg_);
+      publish_smoothed(line_follower::MuxSource::High, now, last_high_msg_);
       return;
     }
     if (low_fallback != nullptr) {
-      publish_value(*low_fallback);
+      publish_smoothed(line_follower::MuxSource::Low, now, *low_fallback);
     }
   }
 
-  void publish(const geometry_msgs::msg::Twist::SharedPtr & msg)
+  void publish_smoothed(
+    line_follower::MuxSource source,
+    const rclcpp::Time & now,
+    const geometry_msgs::msg::Twist & raw_msg)
   {
-    if (pub_ && msg) {
-      pub_->publish(*msg);
+    if (!pub_) {
+      return;
     }
-  }
-
-  void publish_value(const geometry_msgs::msg::Twist & msg)
-  {
-    if (pub_) {
-      pub_->publish(msg);
-    }
+    geometry_msgs::msg::Twist out = raw_msg;
+    const auto smoothed = smoother_.apply(source, now.seconds(), raw_msg.linear.x, raw_msg.angular.z);
+    out.linear.x = smoothed.linear_x;
+    out.angular.z = smoothed.angular_z;
+    pub_->publish(out);
   }
 
   std::string stop_topic_;
@@ -188,6 +201,10 @@ private:
   double avoid_timeout_{0.12};
   double high_timeout_{0.12};
   double high_avoid_blend_weight_{0.0};
+  double handoff_duration_sec_{0.0};
+  double handoff_linear_slew_rate_{0.0};
+  double handoff_angular_slew_rate_{0.0};
+  line_follower::CmdMuxSmoother smoother_{};
 
   rclcpp::Time last_stop_time_;
   rclcpp::Time last_avoid_time_;

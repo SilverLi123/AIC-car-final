@@ -210,9 +210,11 @@ private:
     {
       throw std::invalid_argument("Ring digit pass ground calibration is invalid");
     }
-    ring_pass_speed_ = std::clamp(declare_parameter<double>("ring_digit_pass_speed", 0.22), 0.12, 0.28);
+    ring_pass_speed_ = std::clamp(declare_parameter<double>("ring_digit_pass_speed", 0.22), 0.12, 0.40);
     ring_roll_lock_sec_ = std::clamp(
       declare_parameter<double>("ring_digit_roll_lock_sec", 0.30), 0.10, 0.60);
+    ring_roll_lock_dist_m_ = std::clamp(
+      declare_parameter<double>("ring_digit_roll_lock_dist_m", 0.0), 0.0, 0.35);
     const auto odom_topic = declare_parameter<std::string>("ring_digit_odom_topic", "/odom");
     ring_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic, rclcpp::SensorDataQoS(), [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
@@ -1113,13 +1115,17 @@ private:
       end_ring_pass(now >= ring_deadline_ ? "timeout" : "odom stale");
       return;
     }
-    const double eff_edge_guard = ring_crossing_ ? std::max(inlane_edge_guard_, 0.25) : inlane_edge_guard_;
-    if ((!ring_crossing_ || !ring_roll_handed_off_) &&
-      ((now - last_centroid_time_).seconds() > centroid_timeout_ ||
-      std::abs(last_centroid_norm_x_ - 0.50) > eff_edge_guard))
-    {
-      end_ring_pass("lane boundary or centroid stale");
-      return;
+    const double eff_edge_guard = ring_crossing_ ? std::max(inlane_edge_guard_, 0.30) : inlane_edge_guard_;
+    const double eff_centroid_timeout = ring_crossing_ ? std::max(centroid_timeout_, 0.65) : centroid_timeout_;
+    if (!ring_crossing_ || !ring_roll_handed_off_) {
+      if ((now - last_centroid_time_).seconds() > eff_centroid_timeout) {
+        end_ring_pass("centroid stale");
+        return;
+      }
+      if (std::abs(last_centroid_norm_x_ - 0.50) > eff_edge_guard) {
+        end_ring_pass("lane boundary");
+        return;
+      }
     }
     if (ring_crossing_) {
       const auto result = ring_crossing_->check(ring_odom_.back().pose);
@@ -1139,15 +1145,19 @@ private:
         return;
       }
       const double lock_age = (now - ring_roll_started_).seconds();
-      if (lock_age >= ring_roll_lock_sec_) {
+      const double lock_dist = ring_crossing_->forward_progress(ring_odom_.back().pose);
+      const bool dist_reached =
+        (ring_roll_lock_dist_m_ > 0.0 && lock_dist >= ring_roll_lock_dist_m_);
+      if (dist_reached || lock_age >= ring_roll_lock_sec_) {
         // Release the steering channel while continuing rear-axle verification.
         ring_roll_handed_off_ = true;
-        RCLCPP_INFO(get_logger(), "[ring digit handoff] digit=%d lock=%.3fs; verifying odom",
-          ring_selected_digit_, lock_age);
+        RCLCPP_INFO(get_logger(),
+          "[ring digit handoff] digit=%d lock=%.3fs dist=%.3fm; verifying odom",
+          ring_selected_digit_, lock_age, lock_dist);
         return;
       }
     } else if ((now - ring_last_seen_).seconds() > (ring_target_y_ >= 0.76 ? 0.12 : 0.22)) {
-      if (ring_target_y_ >= 0.72 && std::abs(ring_target_x_ - 0.50) <= 0.26) {
+      if (ring_target_y_ >= 0.70 && std::abs(ring_target_x_ - 0.50) <= 0.28) {
         const auto pose = std::min_element(ring_odom_.begin(), ring_odom_.end(),
           [&now](const TimedOdom & a, const TimedOdom & b) {
             return std::abs((a.stamp - now).seconds()) < std::abs((b.stamp - now).seconds());
@@ -1303,6 +1313,7 @@ private:
   double ring_far_edge_padding_{0.05};
   double ring_pass_speed_{0.22};
   double ring_roll_lock_sec_{0.30};
+  double ring_roll_lock_dist_m_{0.0};
   std::deque<TimedOdom> ring_odom_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ring_odom_sub_;
   bool ring_pass_active_{false};

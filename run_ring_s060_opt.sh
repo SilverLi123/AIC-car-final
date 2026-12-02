@@ -8,7 +8,7 @@ MODEL_V8="/home/sunrise/aic_car_v2_20261126/yolo/v8_yolov8s/best_modified_yolov8
 MODEL_V7="/home/sunrise/aic_car_v2_20261126/yolo/v7_frombase_yolov8s/best_modified_yolov8s_v7_frombase.bin"
 MODEL_V3="/home/sunrise/aic_car_v2_20261126/yolo/v3_yolov8n/best_modified_yolov8_v3.bin"
 
-MODE="opt"
+MODE="v6"
 MODE_SET=false
 MODEL_TAG="V8"
 YOLO_MODEL="$MODEL_V8"
@@ -21,10 +21,11 @@ usage() {
 用法：
   bash /home/sunrise/aic_car_ring_s060_opt_20261203/run_ring_s060_opt.sh [模式] [选项]
 
-Ring 地图 s060 优化版（默认 v8_yolov8s 新模型 + 平顺弯道速度与预瞄 + 柔和红障 + ring_digit_pass 防早弃与偏线护栏）：
+Ring 地图 s060 优化版（默认 V6 快速丝滑版 + v8_yolov8s 新模型）：
 
-模式（默认 opt）：
-  opt           YOLO_RING_S060_OPT_V1.yaml（推荐，基于 86133ce s060 优化 V3）
+模式（默认 v6）：
+  v6 / opt      YOLO_RING_S060_OPT_V6_FAST.yaml（V6 提速 + mux 切源过渡 + 里程计压线锁 + D2/D4 兜底）
+  v5            YOLO_RING_S060_OPT_V5.yaml（已实车验证的 V5 稳态回退预设）
   orig          直接回退调用 /home/sunrise/aic_car_ring_groundcone_86133ce/run_ring_86133ce.sh s060
 
 选项：
@@ -41,7 +42,7 @@ USAGE
 
 while (($#)); do
   case "$1" in
-    opt|orig)
+    v6|v5|opt|orig)
       if [[ "$MODE_SET" == true ]]; then
         echo "重复指定模式：$1（已选择 $MODE）" >&2
         exit 2
@@ -105,7 +106,15 @@ if [[ "$MODE" == "orig" ]]; then
   exec bash /home/sunrise/aic_car_ring_groundcone_86133ce/run_ring_86133ce.sh "${ORIG_ARGS[@]}"
 fi
 
-PRESET="YOLO_RING_S060_OPT_V1.yaml"
+if [[ "$MODE" == "v5" ]]; then
+  PRESET="YOLO_RING_S060_OPT_V5.yaml"
+  TAG_PREFIX="RING_S060_OPT_V5"
+  NOTE_VER="s060_opt_v5"
+else
+  PRESET="YOLO_RING_S060_OPT_V6_FAST.yaml"
+  TAG_PREFIX="RING_S060_OPT_V6"
+  NOTE_VER="s060_opt_v6"
+fi
 
 if [[ "$FULL_BAG" == true ]]; then
   START_SCRIPT="/home/sunrise/aic_car_v2_20261126/src/scripts/start_line_following.sh"
@@ -135,11 +144,11 @@ CMD=(
 if [[ "$NO_RECORD" == true ]]; then
   CMD+=(--no-record)
 elif [[ "$HAS_RECORD_FLAG" == false ]]; then
-  CMD+=(--record-tag "RING_S060_OPT_V5_${MODEL_TAG}")
+  CMD+=(--record-tag "${TAG_PREFIX}_${MODEL_TAG}")
 fi
 
 if [[ "$NO_RECORD" == false && "$HAS_NOTE_FLAG" == false ]]; then
-  CMD+=(--note "s060_opt_v5 mode=${MODE} model=${MODEL_TAG}")
+  CMD+=(--note "${NOTE_VER} mode=${MODE} model=${MODEL_TAG}")
 fi
 
 if ((${#EXTRA_ARGS[@]} > 0)); then
