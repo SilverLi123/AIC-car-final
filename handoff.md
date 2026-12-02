@@ -1,3 +1,35 @@
+# Handoff（2026-12-02 14:46 Ring EXP9 当前最优入库 & EXP9 vs EXP10 实车对比归档）
+
+> **Ring 当前实车最优版本**：[`YOLO_RING_EXP9_CONETRAJ_V3_S062.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_EXP9_CONETRAJ_V3_S062.yaml)（SHA256 `2308bcc1...`，搭配 `f6a3c66` + `best_modified_yolov8s_v7_frombase.bin`）。
+> **实车录包**：`ring_RING_EXP9_CONETRAJ_V3_S062_20261202_143832` 连续 **4/4 圈完赛 + 终点永停**（圈速 `33.30s / 31.30s / 31.60s / 30.60s`，`/cmd_vel_follower` `p50 = 33.1–34.2 ms`、`INFEASIBLE_STOP = 0`、`traj_feasible = 73/90 (81%)`、起步直达 `0.62 m/s`、4 圈全部数字 0 错选）；对照纯 YAML 版 `EXP10`（`ring_RING_EXP10_PUREYAML_FIX_S064_20261202_144132`）连续 **3/3 圈完赛**（`43.40s / 34.90s / 28.40s`）。
+
+### EXP9 vs EXP10 实车对比核心发现
+
+1. **新算法红锥避障优势（EXP9 > EXP10）**：
+   - 环岛 2 红锥（Cone #4）：EXP9 在 `x=0.58m` 一次选对 `side=+1`（0 翻边、`w=1.65–1.71 rad/s`、`bc >= +0.049m`、单次耗时 `2.13–3.46s`、`err=0.234–0.295`）；EXP10 旧 `GroundConeAvoidance` 仍复现弯道翻边卡滞（Lap 1 耗时 `6.80s`, `err=0.366`; Lap 2 `err=0.317`）。
+2. **红色禁行区表现（EXP10 > EXP9）**：
+   - 左直道红色斜条禁行区（`C2`）刚入视野因斜条分散未被判为 `is_red_zone`；EXP9 将其送入实体锥轨迹规划器并降速至 `0.20–0.24 m/s`、出现左右大舵角摆动（`w=[-1.68,+1.14]`, `dur=2.46–4.66s`, `err=0.207–0.221`）；EXP10 保持 `0.44 m/s` 平顺小幅绕过（`w=[-0.58,+0.77]`, `err=0.121–0.134`）。
+3. **共有问题（最后一个数字 Obs4 转向幅度过大压黑线）**：
+   - YOLO 将 Obs4 双识别为 `8`，[`ring_digit_pass.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ring_digit_pass.hpp#L42) 将选择拖延到 `cy=0.70–0.72`（此时右牌 `8` 极度靠右 `cx=0.69–0.72`），叠加 `4.5 * steer_error` 顶死 `max_yaw_rate: 0.82` 持续 `0.30–0.35s` 且 `inlane_edge_guard: 0.20` 偏宽，导致 EXP9 全部 4 圈（`cen_x_min=0.096–0.176`, `err=0.324–0.404`）与 EXP10 Lap 2（`cen_x_min=0.187`, `err=0.313`）被推压右黑线。
+
+### 后续优化方向
+
+1. **禁行区识别与分流**：收严斜条红区判别（聚合分散红条连通域/密度门限），避免斜条禁行区误入实体锥轨迹规划器。
+2. **Obs4 转向限幅**：将 `detection_turn_controller.max_yaw_rate` 降至 `0.58–0.62`、`inlane_edge_guard` 收紧至 `0.16–0.17`，并针对近距 `cy >= 0.68` 及 Obs4 双 `8` 平票逻辑做专项限幅/抑制。
+
+### 一键启动命令（Ring 当前最优 EXP9）
+
+```bash
+cd /home/sunrise/aic_car_v2_20261126 && \
+bash src/scripts/start_line_following.sh \
+  --map ring \
+  --params YOLO_RING_EXP9_CONETRAJ_V3_S062.yaml \
+  --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin \
+  --record-tag RING_EXP9_CONETRAJ_V3_S062
+```
+
+---
+
 # Handoff（2026-12-02 14:38 Fork V3 实车 7 圈路测归档与已知问题）
 
 > **实车路测归档**：基于提交 [`f6a3c66`](src/line_follow_ws/src/line_follower/src/line_follower_node.cpp)（随本交接文档一并推送至 `origin/main`），在实车完成 `FORK_CONE_TRAJ_ACTIVE_V3_20261202_142144`（连续 7 圈、日志 `line_following_20261202_142135/follower.log`、车端启动配置 `/tmp/fork_cone_traj_active_v3.yaml`：`min_border_clear=0.012`, `lat=0.09`, `blocked_confirm_frames=4`）。
