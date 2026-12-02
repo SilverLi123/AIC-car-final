@@ -1,3 +1,53 @@
+# Handoff（2026-12-02 Fork S068 V8 实车优化 — `fork_s068_v8_optimization` 隔离分支）
+
+> **Fork V8 优化隔离版本**：[`YOLO_FORK_EXP_V8_OPT_S068.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_EXP_V8_OPT_S068.yaml)（SHA256 `41dc2650e65b...`）+ [`ground_cone_avoidance.hpp`](src/line_follow_ws/src/line_follower/include/line_follower/ground_cone_avoidance.hpp) 修复（基于 `main` `7a8d4a2`，独立车端工作区 `/home/sunrise/aic_car_fork_v8_opt_20261202/src/line_follow_ws`，搭配 `best_modified_yolov8s_v7_frombase.bin`）。
+> **保留基线**：`baseline/fork-s068-v8` (`5c75d2c`) 与 `/home/sunrise/aic_car_fork_exp`（SHA256 `5e86eb20...` / `0de04cc1...`）、`/home/sunrise/aic_car_v2_20261126` 均未改动。
+
+### V8 实车核查与根因定位
+
+1. **基线实测日志 `~/rdkx5_logs/line_following_20261202_203351/follower.log`**：
+   - 两圈内道均完赛且终点永停（圈速约 `26.14 s` 与 `25.44 s`，两次 T 口并线各 `1.17 s`），启动模型确认为 `best_modified_yolov8s_v7_frombase.bin`，运行目录 `/home/sunrise/aic_car_fork_exp/src/line_follow_ws` 与 `5c75d2c` 哈希一致。
+   - **录包证据缺口**：`20261202_203351` 未使用 `--record-tag` 启动，车端无 `record.log` / `record.pid` 与对应 `.db3` 录包；离线复现改用 Mac 缓存的同系列 `V9` (`20261201_232054`，完整 `.db3` + 同哈希 V8 YAML `0de04cc1...`，0 次录包压缩缺口) 与 `V4` (`20261201_210216`，含完整 S 弯近距锥 `.db3` 及 2 次约 `2.15 s` 录包压缩队列停顿——已在时间线中与行驶逻辑剥离) 以及 `V8` (`20261201_225538`) / `20261201_230922` / `V5` (`20261201_213126`) 遥测与日志对照。
+2. **已复现核心驾驶缺陷与修复**：
+   - **近距底边/侧边 FOV 裁切拖曳（`ground_cone_avoidance.hpp`）**：红锥到达图像底边（`cone_v >= height - 2`，`V4` 中 `cv=480`）或左右边缘时，`pixel_to_ground()` 将 `x_cam` 钳位在约 `0.0788 m`（`x_body ≈ 0.234 m`），原 EMA（`0.70*old + 0.30*new`）将 `cone_world_` 随车前拖，导致 `LOCKED` 以 `v=0.22, w=2.15` 卡滞 `0.5–1.3 s` 并出锥压黑线（`V8` `rg=-0.10..-0.15 m`、`V4` `rg=-0.04..-0.05 m`）。修复后同一近距贴边锥停止更新前向世界坐标而沿 `/odom` 自然进入 `REAR_CLEAR_HOLD`，`V4` 双圈离线回放提前 `0.30–0.33 s` 释放锁定（`26.55 -> 26.78 s`、 `57.75 -> 57.95 s`）且消除 `rg < 0` 压线。
+   - **急弯内缘裁切 `PREVIEW` 初选误判与负裕度滞留（`ground_cone_avoidance.hpp`）**：S 弯入弯内侧黑线被图像边缘裁切（`curve_inner_clipped` 且 `|nominal_yaw_rps| >= 0.85`）时，原单边估算易使 `PREVIEW` 首帧选向错误（`V4` `25.65 s` 错选 `side=-1` 后急翻边）；且当 `preview_side_` 净空小于车宽（`cur_g < 2*vehicle_half_width_m`）时原需等待 `+0.08 m` 迟滞才翻边。修复后急弯裁切直接顺应转向初始化 `preview_side_`，并在负裕度且对侧余量宽出 `> 0.02 m` 时立即翻边（`V4` `25.65 s` 首帧即稳定选 `side=+1`）。
+   - **T 口交接抗丢墙鲁棒性**：保留 `main` (`7a8d4a2`) 的 `top_strip_dark` 与 `close_wall_failsafe`，并在独立预设 [`YOLO_FORK_EXP_V8_OPT_S068.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_EXP_V8_OPT_S068.yaml) 中仅将 `V8` 原版 `tjunction_min_full_rows / tjunction_top_dark_min / tjunction_upper_road_max` 由 `165 / 0.88 / 0.58` 调整为 `V9` 离线验证通过的 `110 / 0.78 / 0.56`（其余 Post-Y3 弯道与 `finish_end_blue_min_ratio: 0.70` 终点永停参数均保持 `V8` 原版）。
+
+### 验证覆盖与测试差异说明
+
+- **`fork_s068_v8_optimization` 工作树（基于 `7a8d4a2`）**：
+  - **18** 套 C++17 单测（`-std=c++17 -O2 -Wall -Wextra -Werror`）全部通过，含 [`test_ground_cone_avoidance.cpp`](tests/test_ground_cone_avoidance.cpp) 新增 3 组回归用例共计 **19/19 PASS** 与 `test_cone_avoidance_montecarlo` **PASS**（注：19 套 C++ 测试中的 `test_control_arbiter.cpp` 仅存在于轻量架构分支，不在本工作树 `7a8d4a2` 基线内）。
+  - **31/31** Python `unittest`（`python3 -m unittest discover -s tests -p "test_*.py" -v`）通过，含预设与 C++ 声明一致性校验。
+  - **2/2** 离线回放 [`offline_verify_cone_traj.py`](tools/offline_verify_cone_traj.py) 与 [`offline_verify_4modules.py`](tools/offline_verify_4modules.py) 通过（`.venv` + cached `.db3`）。
+  - 车端隔离构建 `/home/sunrise/aic_car_fork_v8_opt_20261202/src/line_follow_ws` 完成 `colcon build --packages-select line_follower --cmake-args -DCMAKE_BUILD_TYPE=Release`（5 分 05 秒，退出码 `0`），并确认 `start_line_following.sh --list-presets fork` 正确发现 `YOLO_FORK_EXP_V8_OPT_S068.yaml`。
+- **历史基线 `baseline/fork-s068-v8` (`5c75d2c`) 对比**：`tests/` 目录共有 **9** 个 `.cpp` 测试文件与 **5** 个 `.py` 测试文件（31 个 Python `test_*` 方法）。
+
+### 实验启动与 V8 回退命令（车端手动执行）
+
+- **实验版启动命令（隔离目录，推荐首次带 `--record-tag`）**：
+
+```bash
+cd /home/sunrise/aic_car_v2_20261126 && \
+LINE_WS=/home/sunrise/aic_car_fork_v8_opt_20261202/src/line_follow_ws \
+bash src/scripts/start_line_following.sh --map fork \
+  --params YOLO_FORK_EXP_V8_OPT_S068.yaml \
+  --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin \
+  --record-tag FORK_V8_OPT_20261202
+```
+
+- **V8 原版回退命令（未改动基线工作区）**：
+
+```bash
+cd /home/sunrise/aic_car_v2_20261126 && \
+LINE_WS=/home/sunrise/aic_car_fork_exp/src/line_follow_ws \
+bash src/scripts/start_line_following.sh --map fork \
+  --params YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml \
+  --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin \
+  --record-tag FORK_V8_BASELINE
+```
+
+---
+
 # Handoff（2026-12-02 14:46 Ring EXP9 当前最优入库 & EXP9 vs EXP10 实车对比归档）
 
 > **Ring 当前实车最优版本**：[`YOLO_RING_EXP9_CONETRAJ_V3_S062.yaml`](src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_EXP9_CONETRAJ_V3_S062.yaml)（SHA256 `2308bcc1...`，搭配 `f6a3c66` + `best_modified_yolov8s_v7_frombase.bin`）。

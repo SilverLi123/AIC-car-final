@@ -965,6 +965,141 @@ void test_sharp_bend_clipped_outer_cone_full_preview_hug_not_attenuated()
   std::cout << "[PASS] test_sharp_bend_clipped_outer_cone_full_preview_hug_not_attenuated\n";
 }
 
+void test_bottom_clipped_close_cone_does_not_drag_forward()
+{
+  // Reproduces V4 26.55s / 57.75s: once the cone hits bottom FOV (v >= height - 2),
+  // pixel_to_ground() clamps x_cam (~0.0788m / x_body ~0.23m). Odom must still advance
+  // the cone backward into REAR_CLEAR_HOLD instead of dragging it in LOCKED for 0.5s+.
+  GroundConeAvoidance gca;
+  auto cfg = gca.config();
+  cfg.max_yaw_rate_rps = 2.15;
+  cfg.max_lat_accel_mps2 = 0.41;
+  gca.set_config(cfg);
+  const auto hom = GroundHomography::checked_default_20261030();
+  gca.set_homography(hom);
+
+  double t = 200.0;
+  double odom_x = 0.0;
+  // Approach from x_body ~0.40m down to bottom clip, then continue moving forward 0.30m/s.
+  GroundConeDecision dec{};
+  for (int i = 0; i < 20; ++i) {
+    t += 0.033;
+    odom_x += 0.30 * 0.033;
+    GroundConeInput in;
+    in.now_sec = t;
+    in.cone_seen = true;
+    in.cone_u = 330.0;
+    in.cone_v = std::min(static_cast<double>(hom.height), 350.0 + 18.0 * i);
+    in.cone_left_u = 305.0;
+    in.cone_right_u = 355.0;
+    in.road_edges_valid = true;
+    in.road_left_u = 40.0;
+    in.road_right_u = 520.0;
+    in.road_left_bounded = true;
+    in.road_right_bounded = true;
+    in.odom_valid = true;
+    in.odom_x_m = odom_x;
+    in.odom_y_m = 0.0;
+    in.odom_yaw_rad = 0.0;
+    in.odom_speed_mps = 0.30;
+    in.nominal_speed_mps = 0.50;
+    in.nominal_yaw_rps = 0.0;
+    dec = gca.step(in);
+    if (dec.phase == GroundConePhase::REAR_CLEAR_HOLD) {
+      break;
+    }
+  }
+  assert(dec.phase == GroundConePhase::REAR_CLEAR_HOLD);
+  std::cout << "[PASS] test_bottom_clipped_close_cone_does_not_drag_forward\n";
+}
+
+void test_preview_negative_margin_flips_immediately_when_opposite_wider()
+{
+  // Reproduces V4 50.81s / S068 Lap2: when current preview side has margin < 0 (cur_g < car_w)
+  // and opposite side is meaningfully wider (> cur_g + 0.02), PREVIEW flips immediately
+  // instead of waiting for +0.08m hysteresis while approaching the cone.
+  GroundConeAvoidance gca;
+  auto cfg = gca.config();
+  cfg.vehicle_half_width_m = 0.095;
+  gca.set_config(cfg);
+  gca.set_homography(GroundHomography::checked_default_20261030());
+
+  // First frame picks side=-1 (right_gap > left_gap + 0.04) with cone near center-left.
+  GroundConeInput in1;
+  in1.now_sec = 300.0;
+  in1.cone_seen = true;
+  in1.cone_u = 280.0;
+  in1.cone_v = 242.0;
+  in1.cone_left_u = 266.0;
+  in1.cone_right_u = 294.0;
+  in1.road_edges_valid = true;
+  in1.road_left_u = 180.0;
+  in1.road_right_u = 430.0;
+  in1.road_left_bounded = true;
+  in1.road_right_bounded = true;
+  in1.odom_valid = true;
+  in1.nominal_speed_mps = 0.45;
+  in1.nominal_yaw_rps = 0.0;
+  const GroundConeDecision d1 = gca.step(in1);
+  assert(d1.phase == GroundConePhase::PREVIEW);
+  const int initial_side = d1.side;
+  assert(initial_side != 0);
+
+  // Next frame: road narrows on chosen side so cur_g < 0.19 while opposite has ~0.05m more room.
+  GroundConeInput in2 = in1;
+  in2.now_sec = 300.04;
+  in2.odom_x_m = 0.02;
+  in2.cone_u = 280.0;
+  in2.cone_v = 248.0;
+  in2.cone_left_u = 266.0;
+  in2.cone_right_u = 294.0;
+  if (initial_side < 0) {
+    in2.road_left_u = 140.0;
+    in2.road_right_u = 370.0;
+  } else {
+    in2.road_left_u = 190.0;
+    in2.road_right_u = 420.0;
+  }
+  const GroundConeDecision d2 = gca.step(in2);
+  assert(d2.phase == GroundConePhase::PREVIEW);
+  assert(d2.side == -initial_side);
+  std::cout << "[PASS] test_preview_negative_margin_flips_immediately_when_opposite_wider\n";
+}
+
+void test_sharp_curve_clipped_inner_outer_cone_picks_inward_preview()
+{
+  // Reproduces V4 25.65s / 56.78s sharp left S-bend entry: when inner curve edge is clipped
+  // and nominal_yaw_rps >= 0.85, PREVIEW should initialize inward (+1) rather than outward (-1)
+  // even when the cone's single-edge synthetic left_gap looks small.
+  GroundConeAvoidance gca;
+  auto cfg = gca.config();
+  cfg.max_yaw_rate_rps = 2.15;
+  gca.set_config(cfg);
+  gca.set_homography(GroundHomography::checked_default_20261030());
+
+  GroundConeInput in;
+  in.now_sec = 400.0;
+  in.cone_seen = true;
+  in.cone_u = 120.0;
+  in.cone_v = 275.0;
+  in.cone_left_u = 104.0;
+  in.cone_right_u = 136.0;
+  in.road_edges_valid = true;
+  in.road_left_u = 4.0;
+  in.road_right_u = 420.0;
+  in.road_left_bounded = false;
+  in.road_right_bounded = true;
+  in.odom_valid = true;
+  in.nominal_speed_mps = 0.37;
+  in.nominal_yaw_rps = 1.50;
+  in.line_target_valid = true;
+  in.line_target_u = 180.0;
+  const GroundConeDecision dec = gca.step(in);
+  assert(dec.phase == GroundConePhase::PREVIEW);
+  assert(dec.side == 1);
+  std::cout << "[PASS] test_sharp_curve_clipped_inner_outer_cone_picks_inward_preview\n";
+}
+
 }  // namespace
 
 int main()
@@ -985,6 +1120,9 @@ int main()
   test_rear_clear_hold_lost_line_clamps_away_yaw();
   test_sharp_bend_outer_cone_locks_early_full_inward();
   test_sharp_bend_clipped_outer_cone_full_preview_hug_not_attenuated();
-  std::cout << "ALL 16 GROUND CONE AVOIDANCE TESTS PASSED.\n";
+  test_bottom_clipped_close_cone_does_not_drag_forward();
+  test_preview_negative_margin_flips_immediately_when_opposite_wider();
+  test_sharp_curve_clipped_inner_outer_cone_picks_inward_preview();
+  std::cout << "ALL 19 GROUND CONE AVOIDANCE TESTS PASSED.\n";
   return 0;
 }

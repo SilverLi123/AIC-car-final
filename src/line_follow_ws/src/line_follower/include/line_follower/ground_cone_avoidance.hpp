@@ -511,39 +511,63 @@ public:
           in.odom_valid && consumed_valid_ &&
           std::hypot(wx - consumed_world_x_, wy - consumed_world_y_) <= config_.consumed_suppress_radius_m;
         if (!is_consumed) {
-          valid_cone_meas = true;
-          cone_radius_m_ = meas_r_m;
-          if (!cone_world_valid_ ||
-              (!in.odom_valid) ||
-              (side_ == 0 && std::hypot(wx - cone_world_x_, wy - cone_world_y_) > 0.25))
-          {
-            cone_world_x_ = wx;
-            cone_world_y_ = wy;
-            cone_world_valid_ = true;
+          const bool fov_bottom_clipped =
+            (in.cone_v >= static_cast<double>(homography_.height) - 2.0);
+          const bool fov_side_clipped =
+            (in.cone_right_u > in.cone_left_u) &&
+            ((in.cone_left_u <= 1.5) ||
+             (in.cone_right_u >= static_cast<double>(homography_.width) - 2.5));
+          double tracked_x_now = 0.0, tracked_y_now = 0.0;
+          const bool has_tracked_odom = cone_world_valid_ && in.odom_valid;
+          if (has_tracked_odom) {
+            world_to_local(cone_world_x_, cone_world_y_, &tracked_x_now, &tracked_y_now);
+          }
+          // Once the cone is close to the front bumper and clipped at the bottom/side FOV edge,
+          // pixel_to_ground() clamps x_cam at ~0.08m; do not EMA-drag cone_world_ forward with the car.
+          const bool fov_close_clipped_same_cone =
+            has_tracked_odom &&
+            (std::hypot(wx - cone_world_x_, wy - cone_world_y_) <= 0.28 ||
+             (std::abs(meas_y_body - tracked_y_now) <= 0.22 &&
+              tracked_x_now <= config_.front_overhang_m + 0.12)) &&
+            ((fov_bottom_clipped && tracked_x_now <= config_.front_overhang_m + 0.12) ||
+             (fov_side_clipped && tracked_x_now <= config_.front_overhang_m + 0.08));
+
+          if (fov_close_clipped_same_cone) {
+            valid_cone_meas = (tracked_x_now > config_.front_overhang_m - 0.01);
             last_seen_sec_ = in.now_sec;
-            hits_ = 1;
-          } else if (std::hypot(wx - cone_world_x_, wy - cone_world_y_) <= 0.28) {
-            cone_world_x_ = 0.70 * cone_world_x_ + 0.30 * wx;
-            cone_world_y_ = 0.70 * cone_world_y_ + 0.30 * wy;
-            last_seen_sec_ = in.now_sec;
-            hits_ += 1;
-          } else if (in.odom_valid) {
-            // Do not refresh last_seen_sec_ when only a different cone > 0.28m away is visible:
-            // let stale/missing primary cone drop cleanly and immediately acquire the closer one.
-            double tracked_x = 0.0, tracked_y = 0.0;
-            world_to_local(cone_world_x_, cone_world_y_, &tracked_x, &tracked_y);
-            const double tracked_unseen = (last_seen_sec_ >= 0.0) ? (in.now_sec - last_seen_sec_) : 0.0;
-            if (tracked_x > config_.front_overhang_m + 0.16 &&
-                meas_x_body < tracked_x - 0.10 &&
-                tracked_unseen >= 0.15)
+          } else {
+            valid_cone_meas = true;
+            cone_radius_m_ = meas_r_m;
+            if (!cone_world_valid_ ||
+                (!in.odom_valid) ||
+                (side_ == 0 && std::hypot(wx - cone_world_x_, wy - cone_world_y_) > 0.25))
             {
-              clear_active_tracking(false);
-              side_ = 0;
               cone_world_x_ = wx;
               cone_world_y_ = wy;
               cone_world_valid_ = true;
               last_seen_sec_ = in.now_sec;
               hits_ = 1;
+            } else if (std::hypot(wx - cone_world_x_, wy - cone_world_y_) <= 0.28) {
+              cone_world_x_ = 0.70 * cone_world_x_ + 0.30 * wx;
+              cone_world_y_ = 0.70 * cone_world_y_ + 0.30 * wy;
+              last_seen_sec_ = in.now_sec;
+              hits_ += 1;
+            } else if (in.odom_valid) {
+              // Do not refresh last_seen_sec_ when only a different cone > 0.28m away is visible:
+              // let stale/missing primary cone drop cleanly and immediately acquire the closer one.
+              const double tracked_unseen = (last_seen_sec_ >= 0.0) ? (in.now_sec - last_seen_sec_) : 0.0;
+              if (tracked_x_now > config_.front_overhang_m + 0.16 &&
+                  meas_x_body < tracked_x_now - 0.10 &&
+                  tracked_unseen >= 0.15)
+              {
+                clear_active_tracking(false);
+                side_ = 0;
+                cone_world_x_ = wx;
+                cone_world_y_ = wy;
+                cone_world_valid_ = true;
+                last_seen_sec_ = in.now_sec;
+                hits_ = 1;
+              }
             }
           }
         }
@@ -865,7 +889,9 @@ public:
     bool rescued_side = false;
     if (chosen_side == 0) {
       if (preview_side_ == 0) {
-        if (std::abs(left_gap - right_gap) >= 0.04) {
+        if (curve_inner_clipped && std::abs(in.nominal_yaw_rps) >= 0.85) {
+          preview_side_ = (in.nominal_yaw_rps >= 0.0) ? 1 : -1;
+        } else if (std::abs(left_gap - right_gap) >= 0.04) {
           preview_side_ = (left_gap >= right_gap) ? 1 : -1;
         } else {
           preview_side_ = (in.nominal_yaw_rps >= 0.0) ? 1 : -1;
@@ -873,7 +899,8 @@ public:
       } else {
         const double cur_g = (preview_side_ > 0) ? left_gap : right_gap;
         const double opp_g = (preview_side_ > 0) ? right_gap : left_gap;
-        if (opp_g > cur_g + 0.08) {
+        const double car_w_prev = 2.0 * config_.vehicle_half_width_m;
+        if (opp_g > cur_g + 0.08 || (cur_g < car_w_prev && opp_g > cur_g + 0.02)) {
           preview_side_ = -preview_side_;
         }
       }
