@@ -18,33 +18,49 @@ struct Candidate
   double confidence;
   double share;
   int confident_votes;
+  int total_votes{0};
 };
 
 inline int choose(const std::vector<Candidate> & candidates, double y_ref)
 {
-  const auto stable = [](const Candidate & c) {
-    return c.confident_votes >= 4 && c.share >= 0.70 && c.confidence >= 0.60 &&
-           c.cx >= 0.10 && c.cx <= 0.90;
+  const auto strong = [](const Candidate & c) {
+    return c.confident_votes >= 3 && c.share >= 0.65 && c.confidence >= 0.55 &&
+           c.cx >= 0.08 && c.cx <= 0.90;
+  };
+  const auto pair_peer = [](const Candidate & c) {
+    return (c.confident_votes >= 1 || c.total_votes >= 2) && c.share >= 0.50 &&
+           c.confidence >= 0.35 && c.cx >= 0.05 && c.cx <= 0.95;
   };
   double nearest_pair = -1.0;
   int selected = -1;
   for (std::size_t i = 0; i < candidates.size(); ++i) {
     const auto & a = candidates[i];
-    if (!stable(a)) {
+    if (!pair_peer(a)) {
       continue;
     }
     for (std::size_t j = i + 1; j < candidates.size(); ++j) {
       const auto & b = candidates[j];
-      if (!stable(b) || std::abs(a.cy - b.cy) > 0.05 || std::abs(a.cx - b.cx) < 0.10) {
+      if (!pair_peer(b) || std::abs(a.cy - b.cy) > 0.10 || std::abs(a.cx - b.cx) < 0.10 ||
+          std::min(a.cy, b.cy) < 0.56 || std::max(a.cy, b.cy) < 0.58)
+      {
         continue;
       }
       // At long range both labels can collapse to the same class. Recheck close up.
       if (a.digit == b.digit && std::min(a.cy, b.cy) < y_ref - 0.025) {
         continue;
       }
+      const std::size_t w_idx = (a.digit >= b.digit) ? i : j;
+      const std::size_t o_idx = (w_idx == i) ? j : i;
+      const auto & w_cand = candidates[w_idx];
+      const auto & o_cand = candidates[o_idx];
+      const bool allow_close_lower_conf_winner =
+        strong(o_cand) && std::min(a.cy, b.cy) >= 0.72 && w_cand.confidence >= 0.50;
+      if (!strong(w_cand) && !allow_close_lower_conf_winner) {
+        continue;
+      }
       if (a.cy + b.cy > nearest_pair) {
         nearest_pair = a.cy + b.cy;
-        selected = static_cast<int>(a.digit >= b.digit ? i : j);
+        selected = static_cast<int>(w_idx);
       }
     }
   }
@@ -69,7 +85,7 @@ struct GroundPoint
 
 inline bool ready_to_roll(double normalized_row, const GroundPoint & center)
 {
-  return normalized_row >= 0.70 && std::abs(center.right) <= 0.018;
+  return normalized_row >= 0.68 && std::abs(center.right) <= 0.045;
 }
 
 inline double damped_error(double error, double horizontal_rate)
@@ -128,7 +144,7 @@ struct Clearance
     const double lateral = -dx * std::sin(origin.yaw) + dy * std::cos(origin.yaw);
     const double forward = dx * std::cos(origin.yaw) + dy * std::sin(origin.yaw);
     const double rear_lateral = lateral - rear_offset * std::sin(heading);
-    if (std::abs(lateral) > 0.045 || std::abs(rear_lateral) > 0.045 ||
+    if (std::abs(lateral) > 0.075 || std::abs(rear_lateral) > 0.075 ||
       std::cos(heading) < std::cos(0.25) || forward < -0.03)
     {
       return Crossing::off_course;

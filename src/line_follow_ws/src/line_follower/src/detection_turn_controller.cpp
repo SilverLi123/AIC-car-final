@@ -733,8 +733,9 @@ private:
     double max_ready_y = 0.0;
     bool any_border_urgent = false;
 
+    const int min_obs_here = enable_ring_digit_pass_ ? std::min(frame_window_, 2) : frame_window_;
     for (const auto & tr : tracks_) {
-      if (static_cast<int>(tr.obs.size()) < frame_window_) {
+      if (static_cast<int>(tr.obs.size()) < min_obs_here) {
         unready_tracks.push_back(&tr);
         continue;
       }
@@ -746,12 +747,15 @@ private:
         continue;
       }
       if (enable_ring_digit_pass_) {
+        const double min_ring_dy =
+          (has_yellow_resume_ && sec_since_yellow_now <= 1.2 && ev.cy >= 0.62) ? 0.0 : 0.012;
         if ((now - tr.last_t).seconds() <= 0.14 &&
-          ev.cy >= 0.50 && ev.cy <= y_ref + cross_below_margin_ &&
-          tr.first_cy <= y_ref + 0.08 && tr.max_cy - tr.first_cy >= 0.012)
+          ev.cy >= 0.56 && ev.cy <= y_ref + cross_below_margin_ &&
+          tr.first_cy <= y_ref + 0.08 && tr.max_cy - tr.first_cy >= min_ring_dy)
         {
           ring_candidates.push_back({
-            ev.digit, ev.cx, ev.cy, ev.max_conf, ev.share, ev.confident_label_count});
+            ev.digit, ev.cx, ev.cy, ev.max_conf, ev.share, ev.confident_label_count,
+            ev.label_count});
         }
         continue;
       }
@@ -807,6 +811,7 @@ private:
         ring_deadline_ = now + rclcpp::Duration::from_seconds(3.4);
         ring_aligned_frames_ = 0;
         ring_target_rate_ = 0.0;
+        ring_last_far_fwd_ = 0.24;
         set_ring_approach(winner.cx * 640.0, winner.cy * 480.0);
         clear_tracks();
         RCLCPP_INFO(get_logger(), "[ring digit selected] digit=%d cx=%.3f cy=%.3f",
@@ -1074,11 +1079,15 @@ private:
     set_ring_approach(u, v);
     const auto center = ring_ground_.project(u, v);
     const auto far_edge = ring_ground_.project(u, match->rect.y_offset);
+    if (far_edge) {
+      ring_last_far_fwd_ = std::clamp(far_edge->forward, 0.14, 0.45);
+    }
     if (!center || !far_edge || !ring_digit::ready_to_roll(v / 480.0, *center)) {
       ring_aligned_frames_ = 0;
       return;
     }
-    if (++ring_aligned_frames_ < 2) {
+    const int req_frames = (v / 480.0 >= 0.76) ? 1 : 2;
+    if (++ring_aligned_frames_ < req_frames) {
       return;
     }
     const auto pose = std::min_element(ring_odom_.begin(), ring_odom_.end(),
@@ -1104,9 +1113,10 @@ private:
       end_ring_pass(now >= ring_deadline_ ? "timeout" : "odom stale");
       return;
     }
+    const double eff_edge_guard = ring_crossing_ ? std::max(inlane_edge_guard_, 0.25) : inlane_edge_guard_;
     if ((!ring_crossing_ || !ring_roll_handed_off_) &&
       ((now - last_centroid_time_).seconds() > centroid_timeout_ ||
-      std::abs(last_centroid_norm_x_ - 0.50) > inlane_edge_guard_))
+      std::abs(last_centroid_norm_x_ - 0.50) > eff_edge_guard))
     {
       end_ring_pass("lane boundary or centroid stale");
       return;
@@ -1137,6 +1147,26 @@ private:
         return;
       }
     } else if ((now - ring_last_seen_).seconds() > (ring_target_y_ >= 0.76 ? 0.12 : 0.22)) {
+      if (ring_target_y_ >= 0.72 && std::abs(ring_target_x_ - 0.50) <= 0.26) {
+        const auto pose = std::min_element(ring_odom_.begin(), ring_odom_.end(),
+          [&now](const TimedOdom & a, const TimedOdom & b) {
+            return std::abs((a.stamp - now).seconds()) < std::abs((b.stamp - now).seconds());
+          });
+        if (pose != ring_odom_.end()) {
+          const double goal =
+            std::clamp(ring_last_far_fwd_, 0.14, 0.35) + ring_front_offset_ + ring_far_edge_padding_;
+          ring_crossing_ = ring_digit::Clearance{pose->pose, goal, ring_rear_offset_};
+          ring_roll_started_ = now;
+          ring_roll_handed_off_ = false;
+          ring_cmd_.linear.x = ring_pass_speed_;
+          ring_cmd_.angular.z = 0.0;
+          RCLCPP_INFO(get_logger(),
+            "[ring digit rolling] digit=%d rear_travel_m=%.3f (bottom-exit fallback cx=%.2f cy=%.2f)",
+            ring_selected_digit_, goal + ring_rear_offset_, ring_target_x_, ring_target_y_);
+          cmd_pub_->publish(ring_cmd_);
+          return;
+        }
+      }
       end_ring_pass("target lost before alignment");
       return;
     }
@@ -1281,6 +1311,7 @@ private:
   double ring_target_x_{0.0};
   double ring_target_y_{0.0};
   double ring_target_rate_{0.0};
+  double ring_last_far_fwd_{0.24};
   rclcpp::Time ring_last_detection_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time ring_target_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time ring_last_seen_{0, 0, RCL_ROS_TIME};

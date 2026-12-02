@@ -1,9 +1,11 @@
 #pragma once
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
 
+#include <ai_msgs/msg/perception_targets.hpp>
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <image_transport/image_transport.hpp>
@@ -16,6 +18,7 @@
 
 #include "line_follower/fork_map_memory.hpp"
 #include "line_follower/ground_cone_avoidance.hpp"
+#include "line_follower/red_digit_mask_filter.hpp"
 
 namespace line_follower
 {
@@ -46,6 +49,7 @@ struct ProcessingResult
   cv::Mat road_mask;
   // Raw un-eroded red mask of ROI for dual-path cone + hollow red-zone detection.
   cv::Mat red_mask_raw;
+  cv::Mat roi_hsv_raw;
 
   bool near_road_valid{false};
   int near_road_left{0};
@@ -74,6 +78,7 @@ private:
   void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
   void detection_cmd_callback(const geometry_msgs::msg::Twist::SharedPtr msg);
   void digit_slowdown_callback(const std_msgs::msg::Bool::SharedPtr msg);
+  void digit_detection_callback(const ai_msgs::msg::PerceptionTargets::SharedPtr msg);
   void reverse_brake_timer_callback();
   void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr & msg);
 
@@ -345,6 +350,12 @@ private:
   bool digit_slowdown_active_{false};
   rclcpp::Time digit_slowdown_time_;
 
+  // Colored-digit vs red-cone isolation filter
+  bool enable_red_digit_mask_filter_{false};
+  std::string digit_detection_topic_{"hobot_dnn_detection"};
+  RedDigitFilterConfig red_digit_filter_cfg_{};
+  std::deque<DigitBoxObs> recent_digit_boxes_;
+
   // Curve-preview slew state
   bool curve_preview_yaw_initialized_{false};
   double curve_preview_last_yaw_rate_{0.0};
@@ -389,6 +400,7 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr det_cmd_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr digit_slowdown_sub_;
+  rclcpp::Subscription<ai_msgs::msg::PerceptionTargets>::SharedPtr digit_det_sub_;
   rclcpp::TimerBase::SharedPtr reverse_brake_timer_;
 
   image_transport::Publisher debug_pub_;
