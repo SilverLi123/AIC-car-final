@@ -38,30 +38,30 @@
 - **Ring（环岛）阶段 1 — Shadow 观测（零接管，仅记录 `/ground_cone_traj/state`）**：
   ```bash
   cd /home/sunrise/aic_car_v2_20261126 && \
-  cp src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml /tmp/ring_cone_traj_shadow.yaml && \
-  printf "\n    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: true\n" >> /tmp/ring_cone_traj_shadow.yaml && \
-  bash src/scripts/start_line_following.sh --map ring --params /tmp/ring_cone_traj_shadow.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag RING_CONE_TRAJ_SHADOW
+  sed '/enable_ground_cone_avoidance:/a\    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: true' \
+    src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml > /tmp/ring_cone_traj_shadow.yaml && \
+  bash src/scripts/start_line_following.sh --params /tmp/ring_cone_traj_shadow.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag RING_CONE_TRAJ_SHADOW
   ```
 - **Ring（环岛）阶段 2 — Active 接管**：
   ```bash
   cd /home/sunrise/aic_car_v2_20261126 && \
-  cp src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml /tmp/ring_cone_traj_active.yaml && \
-  printf "\n    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: false\n" >> /tmp/ring_cone_traj_active.yaml && \
-  bash src/scripts/start_line_following.sh --map ring --params /tmp/ring_cone_traj_active.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag RING_CONE_TRAJ_ACTIVE
+  sed '/enable_ground_cone_avoidance:/a\    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: false' \
+    src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_RING_EXP_GROUND_CONE_S062_V11.yaml > /tmp/ring_cone_traj_active.yaml && \
+  bash src/scripts/start_line_following.sh --params /tmp/ring_cone_traj_active.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag RING_CONE_TRAJ_ACTIVE
   ```
 - **Fork（岔路）阶段 1 — Shadow 观测**：
   ```bash
   cd /home/sunrise/aic_car_v2_20261126 && \
-  cp src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml /tmp/fork_cone_traj_shadow.yaml && \
-  printf "\n    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: true\n" >> /tmp/fork_cone_traj_shadow.yaml && \
-  bash src/scripts/start_line_following.sh --map fork --params /tmp/fork_cone_traj_shadow.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag FORK_CONE_TRAJ_SHADOW
+  sed '/enable_ground_cone_avoidance:/a\    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: true' \
+    src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml > /tmp/fork_cone_traj_shadow.yaml && \
+  bash src/scripts/start_line_following.sh --params /tmp/fork_cone_traj_shadow.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag FORK_CONE_TRAJ_SHADOW
   ```
 - **Fork（岔路）阶段 2 — Active 接管**：
   ```bash
   cd /home/sunrise/aic_car_v2_20261126 && \
-  cp src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml /tmp/fork_cone_traj_active.yaml && \
-  printf "\n    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: false\n" >> /tmp/fork_cone_traj_active.yaml && \
-  bash src/scripts/start_line_following.sh --map fork --params /tmp/fork_cone_traj_active.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag FORK_CONE_TRAJ_ACTIVE
+  sed '/enable_ground_cone_avoidance:/a\    enable_ground_cone_traj_planner: true\n    ground_cone_traj_shadow_only: false' \
+    src/line_follow_ws/src/line_follower/config/parameter_presets/YOLO_FORK_EXP_RINGSTYLE_GROUND_S068.yaml > /tmp/fork_cone_traj_active.yaml && \
+  bash src/scripts/start_line_following.sh --params /tmp/fork_cone_traj_active.yaml --yolo --yolo-model best_modified_yolov8s_v7_frombase.bin --record-tag FORK_CONE_TRAJ_ACTIVE
   ```
 
 ### 秒级回退方法
