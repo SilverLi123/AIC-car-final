@@ -1,4 +1,4 @@
-# Fork S068 V8 Optimization preset (based on baseline/fork-s068-v8 5c75d2c + GroundConeAvoidance FOV-clip/S-curve fix + V9-verified T-merge margins)
+# Fork S068 V8 Opt TUNE2 (V8 baseline params + softer red-cone YAML + GroundConeAvoidance clipped-curve lock & rear-hold speed cap)
 line_follower_node:
   ros__parameters:
     image_topic: /image_raw
@@ -66,6 +66,7 @@ line_follower_node:
     post_yellow_base_far_weight: 0.44
     post_yellow_max_far_weight: 0.65
     enable_red_filter: true
+    enable_red_digit_mask: true
     red_h_low_1: 0
     red_h_high_1: 10
     red_h_low_2: 160
@@ -115,17 +116,17 @@ line_follower_node:
     red_avoid_yaw_slew_rate: 5.8
     red_avoid_release_hold_sec: 0.15
     red_roi_top_ratio: 0.38
-    red_avoid_max_yaw_rate: 2.15
+    red_avoid_max_yaw_rate: 1.25
     enable_ground_cone_avoidance: true
     ground_cone_shadow_only: false
     ground_cone_calibration_file: "config/precision_parking/ground_checked_20261030.json"
     ground_cone_vehicle_half_width: 0.095
     ground_cone_front_overhang: 0.155
     ground_cone_rear_overhang: 0.120
-    ground_cone_safety_margin: 0.020
-    ground_cone_rear_clear_margin: 0.020
-    ground_cone_max_lat_accel: 0.41
-    ground_cone_recovery_sec: 0.25
+    ground_cone_safety_margin: 0.004
+    ground_cone_rear_clear_margin: 0.010
+    ground_cone_max_lat_accel: 0.28
+    ground_cone_recovery_sec: 0.15
     enable_passable_gap_red_avoid: false
     enable_tjunction_merge: true
     line_lost_stop_time: 0.8
@@ -135,7 +136,7 @@ line_follower_node:
     publish_debug_image: true
     enable_visual_finish_stop: true
     finish_black_bar_min_cov: 0.72
-    finish_end_blue_min_ratio: 0.70
+    finish_end_blue_min_ratio: 0.64
     finish_end_min_blobs: 2
     finish_end_min_height: 28
     finish_end_min_transitions: 7

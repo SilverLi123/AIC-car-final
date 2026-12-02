@@ -31,6 +31,8 @@ RECORD_MODE="auto"     # auto | on | off
 RECORD_TAG=""
 RECORD_NOTE=""
 RECORD_DEBUG_IMAGE=false
+RECORD_STORAGE="auto"
+RECORD_RAM_STAGE=false
 FINISH_HEADING_CALIBRATION=""
 SKIP_CHASSIS=false
 LIST_MODELS_ONLY=false
@@ -43,6 +45,8 @@ RECORD_PID=""
 TOGGLE_PID=""
 TAIL_PID=""
 LOG_DIR=""
+LIVE_LOG_DIR=""
+LIVE_LOGS_ON_SHM=false
 
 usage() {
   cat <<'EOF'
@@ -67,6 +71,8 @@ usage() {
   --no-record              不录包，跳过交互询问
   --debug-image            录包时附带 /line_follower/debug_image（体积较大）
   --bag-dir <目录>         指定录包输出目录（优先可写 U 盘 /mnt/aic_usb/aic_bags_YYYYMMDD，否则 <repo>/recorded_bags）
+  --record-storage <模式>  录包存储格式：auto（默认，优先 mcap）| mcap | sqlite3
+  --record-ram-stage       录包先写入 /dev/shm，停止后再落盘（减少 SD 卡实时 I/O 抖动）
   --note <文本>            为本次录包附加备注（写入 run_meta.json）
   --finish-heading <JSON>  启用独立终点对正实验（需要已验证地面标定）
   --skip-chassis           底盘已在其他终端运行时跳过底盘启动
@@ -114,6 +120,15 @@ while (($#)); do
     --bag-dir)
       (($# >= 2)) || { echo "--bag-dir 需要目录" >&2; exit 2; }
       BAG_DIR="$2"; shift 2 ;;
+    --record-storage)
+      (($# >= 2)) || { echo "--record-storage 需要 auto|mcap|sqlite3" >&2; exit 2; }
+      case "$2" in
+        auto|mcap|sqlite3) RECORD_STORAGE="$2" ;;
+        *) echo "不支持的 --record-storage：$2（可选 auto / mcap / sqlite3）" >&2; exit 2 ;;
+      esac
+      shift 2 ;;
+    --record-ram-stage)
+      RECORD_RAM_STAGE=true; shift ;;
     --note)
       (($# >= 2)) || { echo "--note 需要文本" >&2; exit 2; }
       RECORD_NOTE="$2"; shift 2 ;;
@@ -208,7 +223,7 @@ discover_yolo_models() {
         seen_paths+=("$real_p")
         candidates+=("$real_p")
       fi
-    done < <(find "$dir" -maxdepth "$depth" -type f -name '*.bin' 2>/dev/null | sort)
+    done < <(find -L "$dir" -maxdepth "$depth" -type f -name '*.bin' 2>/dev/null | sort)
   done
 
   if ((${#candidates[@]})); then
@@ -555,11 +570,7 @@ if [[ -n "$PARAMS" ]]; then
       YOLO_FORK*|RB_S*|S_060*) MAP="fork" ;;
     esac
   fi
-  if [[ -n "$MAP" ]]; then
-    [[ "$PARAMS" == "$CONFIG_DIR"/* ]] || {
-      echo "--map 只能校验 config/ 内的参数文件；外部 YAML 请省略 --map。" >&2
-      exit 2
-    }
+  if [[ -n "$MAP" && "$PARAMS" == "$CONFIG_DIR"/* ]]; then
     selected_relative="${PARAMS#"$CONFIG_DIR"/}"
     is_preset_for_map "$MAP" "$selected_relative" || {
       echo "参数文件不属于所选地图：$([[ "$MAP" == ring ]] && echo 环岛图 || echo 岔路图)：$selected_relative" >&2
@@ -724,8 +735,20 @@ if ! assert_start_topic_unclaimed; then
 fi
 
 mkdir -p "$LOG_ROOT"
-LOG_DIR="$LOG_ROOT/line_following_$(date +%Y%m%d_%H%M%S)"
+LOG_STAMP="$(date +%Y%m%d_%H%M%S)"
+LOG_DIR="$LOG_ROOT/line_following_${LOG_STAMP}"
 mkdir -p "$LOG_DIR"
+LIVE_LOG_DIR="$LOG_DIR"
+LIVE_LOGS_ON_SHM=false
+if [[ -d /dev/shm && -w /dev/shm ]]; then
+  shm_log_avail_mb="$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 { print $4 }')"
+  if [[ "$shm_log_avail_mb" =~ ^[0-9]+$ ]] && ((shm_log_avail_mb >= 64)); then
+    LIVE_LOG_DIR="/dev/shm/aic_run_logs_${LOG_STAMP}_$$"
+    mkdir -p "$LIVE_LOG_DIR/ros_logs"
+    export ROS_LOG_DIR="$LIVE_LOG_DIR/ros_logs"
+    LIVE_LOGS_ON_SHM=true
+  fi
+fi
 
 stop_group() {
   local pid="$1"
@@ -740,7 +763,7 @@ stop_recorder_gracefully() {
     echo ""
     echo "正在通知后台录包退出并刷新索引..."
     kill -INT -- "-$pid" 2>/dev/null || kill -INT "$pid" 2>/dev/null || true
-    while kill -0 "$pid" 2>/dev/null && ((waited < 60)); do
+    while kill -0 "$pid" 2>/dev/null && ((waited < 120)); do
       sleep 0.1
       ((waited += 1))
     done
@@ -748,8 +771,8 @@ stop_recorder_gracefully() {
       kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     fi
   fi
-  if [[ -f "$LOG_DIR/record.log" ]]; then
-    grep -E "录包完成|analyze_bag\.py" "$LOG_DIR/record.log" || true
+  if [[ -f "$LIVE_LOG_DIR/record.log" ]]; then
+    grep -E "录包完成|analyze_bag\.py" "$LIVE_LOG_DIR/record.log" || true
   fi
 }
 
@@ -782,6 +805,10 @@ cleanup() {
       echo "未能确认里程计停稳；请检查车辆并使用硬件急停。" >&2
   fi
   [[ -n "$CHASSIS_PID" ]] && stop_group "$CHASSIS_PID"
+  if [[ "$LIVE_LOGS_ON_SHM" == true && -d "$LIVE_LOG_DIR" ]]; then
+    cp -f "$LIVE_LOG_DIR"/*.log "$LIVE_LOG_DIR"/*.pid "$LOG_DIR"/ 2>/dev/null || true
+    rm -rf "$LIVE_LOG_DIR"
+  fi
   echo "日志保存在：$LOG_DIR"
   exit "$rc"
 }
@@ -791,13 +818,13 @@ trap 'exit 143' TERM HUP
 
 spawn() {
   local name="$1" directory="$2"; shift 2
-  (cd "$directory" && exec setsid "$@" >"$LOG_DIR/$name.log" 2>&1) &
+  (cd "$directory" && exec setsid "$@" >"$LIVE_LOG_DIR/$name.log" 2>&1) &
   local pid=$!
   PIDS+=("$pid")
   [[ "$name" == chassis ]] && CHASSIS_PID="$pid"
   [[ "$name" == record ]] && RECORD_PID="$pid"
-  printf '%s\n' "$pid" >"$LOG_DIR/$name.pid"
-  echo "已启动 $name，日志：$LOG_DIR/$name.log"
+  printf '%s\n' "$pid" >"$LIVE_LOG_DIR/$name.pid"
+  echo "已启动 $name，日志：$LIVE_LOG_DIR/$name.log"
 }
 
 command -v setsid >/dev/null 2>&1 || { echo "缺少 setsid" >&2; exit 1; }
@@ -847,11 +874,12 @@ record_parameter_use "$PARAMS"
 sleep 2
 
 if [[ "$RECORD_MODE" == "on" ]]; then
-  REC_ARGS=(--tag "$RECORD_TAG" --params "$PARAMS" --bag-dir "$BAG_DIR")
+  REC_ARGS=(--tag "$RECORD_TAG" --params "$PARAMS" --bag-dir "$BAG_DIR" --storage "$RECORD_STORAGE")
   [[ -z "$MAP" ]] || REC_ARGS+=(--map "$MAP")
   [[ -z "$YOLO_MODEL" || "$START_YOLO" != true ]] || REC_ARGS+=(--model "$YOLO_MODEL")
   [[ -z "$RECORD_NOTE" ]] || REC_ARGS+=(--note "$RECORD_NOTE")
   [[ "$RECORD_DEBUG_IMAGE" == true ]] && REC_ARGS+=(--debug-image)
+  [[ "$RECORD_RAM_STAGE" == true ]] && REC_ARGS+=(--ram-stage)
   spawn record "$ROOT" bash "$ROOT/src/scripts/record_bag.sh" "${REC_ARGS[@]}"
   sleep 1
 fi
@@ -880,7 +908,7 @@ fi
 echo "操作：在本终端按 [空格] 启停；按 [Ctrl+C] 安全停车并保存录包"
 echo "========================================"
 
-tail -n +1 -F "$LOG_DIR/follower.log" &
+tail -n +1 -F "$LIVE_LOG_DIR/follower.log" &
 TAIL_PID=$!
 "$LINE_WS/install/line_follower/lib/line_follower/start_toggle_node" <&0 &
 TOGGLE_PID=$!

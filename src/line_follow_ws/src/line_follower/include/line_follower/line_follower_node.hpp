@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include <ai_msgs/msg/perception_targets.hpp>
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <image_transport/image_transport.hpp>
@@ -21,6 +22,7 @@
 #include "line_follower/ground_cone_trajectory_planner.hpp"
 #include "line_follower/ground_corridor_tracker.hpp"
 #include "line_follower/line_lost_recovery.hpp"
+#include "line_follower/red_digit_mask.hpp"
 #include "line_follower/ring_map_memory.hpp"
 #include "line_follower/track_map_memory.hpp"
 
@@ -83,6 +85,7 @@ private:
   void start_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
   void detection_cmd_callback(const geometry_msgs::msg::Twist::SharedPtr msg);
+  void detection_targets_callback(const ai_msgs::msg::PerceptionTargets::SharedPtr msg);
   void digit_slowdown_callback(const std_msgs::msg::Bool::SharedPtr msg);
   void reverse_brake_timer_callback();
   void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr & msg);
@@ -96,7 +99,8 @@ private:
     double & side_sign,
     cv::Point2d & red_centroid_img,
     cv::Point2d & div_base_img,
-    cv::Point2d & div_target_img) const;
+    cv::Point2d & div_target_img,
+    double now_sec) const;
 
   std::string state_to_string(TrackState state) const;
 
@@ -249,6 +253,9 @@ private:
   // Red obstacle avoidance
   // ============================================================
   bool enable_red_filter_{false};
+  bool enable_red_digit_mask_{false};
+  std::string red_digit_detection_topic_{"hobot_dnn_detection"};
+  RedDigitMaskFilter red_digit_mask_filter_{};
   bool enable_blue_digit_bridge_{false};
   int red_h_low_1_{0};
   int red_h_high_1_{10};
@@ -456,6 +463,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr start_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr det_cmd_sub_;
+  rclcpp::Subscription<ai_msgs::msg::PerceptionTargets>::SharedPtr detection_targets_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr digit_slowdown_sub_;
   rclcpp::TimerBase::SharedPtr reverse_brake_timer_;
 

@@ -352,6 +352,7 @@ public:
     observed_road_width_m_ = config_.nominal_road_width_m;
     last_cmd_yaw_ = 0.0;
     last_avoid_yaw_ = 0.0;
+    rear_hold_speed_cap_mps_ = config_.max_pass_speed_mps;
     prev_raw_odom_valid_ = false;
     rel_x_m_ = 0.0;
     rel_y_m_ = 0.0;
@@ -804,6 +805,14 @@ public:
         return out;
       }
 
+      if (phase_ != GroundConePhase::REAR_CLEAR_HOLD) {
+        rear_hold_speed_cap_mps_ = in.odom_valid ?
+          std::clamp(
+            in.odom_speed_mps + 0.05,
+            config_.min_pass_speed_mps,
+            config_.max_pass_speed_mps) :
+          config_.max_pass_speed_mps;
+      }
       phase_ = GroundConePhase::REAR_CLEAR_HOLD;
       const double lat_margin_t = std::clamp((lat_clearance - safe_lat) / 0.05, 0.0, 1.0);
       const double x_prog = std::clamp((0.12 - cone_x) / 0.28, 0.0, 1.0);
@@ -829,10 +838,11 @@ public:
           raw_yaw = std::max(raw_yaw, -0.35);
         }
       }
-      double speed_cmd = in.nominal_speed_mps;
+      const double hold_pre_speed = std::min(in.nominal_speed_mps, rear_hold_speed_cap_mps_);
+      double speed_cmd = hold_pre_speed;
       double yaw_cmd = 0.0;
       apply_yaw_and_speed_limit(
-        raw_yaw, in.nominal_speed_mps, dt, 1.25, in.odom_valid, in.odom_speed_mps,
+        raw_yaw, hold_pre_speed, dt, 1.25, in.odom_valid, in.odom_speed_mps,
         true, (edge_emerg >= 0.01), &speed_cmd, &yaw_cmd);
 
       out.phase = phase_;
@@ -888,14 +898,19 @@ public:
     int chosen_side = side_;
     bool rescued_side = false;
     if (chosen_side == 0) {
+      const bool prev_clipped_inward_safe = is_clipped_curve_inward_safe(
+        curve_inner_clipped, l_proj_seen, r_proj_seen, left_gap, right_gap,
+        in.nominal_yaw_rps, 0.50);
       if (preview_side_ == 0) {
-        if (curve_inner_clipped && std::abs(in.nominal_yaw_rps) >= 0.85) {
+        if (prev_clipped_inward_safe) {
           preview_side_ = (in.nominal_yaw_rps >= 0.0) ? 1 : -1;
         } else if (std::abs(left_gap - right_gap) >= 0.04) {
           preview_side_ = (left_gap >= right_gap) ? 1 : -1;
         } else {
           preview_side_ = (in.nominal_yaw_rps >= 0.0) ? 1 : -1;
         }
+      } else if (prev_clipped_inward_safe) {
+        preview_side_ = (in.nominal_yaw_rps >= 0.0) ? 1 : -1;
       } else {
         const double cur_g = (preview_side_ > 0) ? left_gap : right_gap;
         const double opp_g = (preview_side_ > 0) ? right_gap : left_gap;
@@ -931,7 +946,13 @@ public:
         const double cur_g = (chosen_side > 0) ? left_gap : right_gap;
         const double opp_g = (chosen_side > 0) ? right_gap : left_gap;
         const double car_w = 2.0 * config_.vehicle_half_width_m;
-        if (opp_g > cur_g + 0.02 || (cur_g < car_w && opp_g > cur_g + 0.01)) {
+        if (is_clipped_curve_inward_safe(
+              curve_inner_clipped, l_proj_seen, r_proj_seen, left_gap, right_gap,
+              in.nominal_yaw_rps, 0.45))
+        {
+          chosen_side = (in.nominal_yaw_rps >= 0.0) ? 1 : -1;
+          preview_side_ = chosen_side;
+        } else if (opp_g > cur_g + 0.02 || (cur_g < car_w && opp_g > cur_g + 0.01)) {
           chosen_side = -chosen_side;
           preview_side_ = chosen_side;
         } else if (std::abs(left_gap - right_gap) <= 0.05 && std::abs(in.nominal_yaw_rps) >= 0.45) {
@@ -952,11 +973,11 @@ public:
       phase_ = GroundConePhase::LOCKED;
       // Impassable-side rescue while cone is still ahead of front bumper (>0.10m):
       // if locked side proves narrower than car width and opposite corridor is wide open, flip once.
-      if (cone_x > 0.10 + config_.front_overhang_m) {
+      if (cone_x > 0.06 + config_.front_overhang_m) {
         const double cur_g = (chosen_side > 0) ? left_gap : right_gap;
         const double opp_g = (chosen_side > 0) ? right_gap : left_gap;
         const double car_w = 2.0 * config_.vehicle_half_width_m;
-        if (cur_g < car_w - 0.02 && opp_g >= car_w + 0.02 && opp_g > cur_g + 0.08) {
+        if (cur_g < car_w - 0.02 && opp_g >= car_w + 0.02 && opp_g > cur_g + 0.04) {
           const int needed_votes =
             (both_edges_ok && cur_g < car_w - 0.04 && opp_g >= car_w + 0.04) ? 1 : 2;
           side_flip_votes_ += 1;
@@ -1150,6 +1171,20 @@ public:
   }
 
 private:
+  static bool is_clipped_curve_inward_safe(
+    bool curve_inner_clipped,
+    bool l_proj_seen,
+    bool r_proj_seen,
+    double left_gap,
+    double right_gap,
+    double nominal_yaw_rps,
+    double min_abs_yaw)
+  {
+    return curve_inner_clipped && std::abs(nominal_yaw_rps) >= min_abs_yaw &&
+      !(r_proj_seen && nominal_yaw_rps > 0.0 && left_gap < 0.05 && right_gap > 0.28) &&
+      !(l_proj_seen && nominal_yaw_rps < 0.0 && right_gap < 0.05 && left_gap > 0.28);
+  }
+
   void clear_active_tracking(bool keep_last_cmd_yaw)
   {
     side_ = 0;
@@ -1159,6 +1194,7 @@ private:
     side_flip_votes_ = 0;
     cone_world_valid_ = false;
     last_lane_valid_ = false;
+    rear_hold_speed_cap_mps_ = config_.max_pass_speed_mps;
     if (!keep_last_cmd_yaw) {
       last_cmd_yaw_ = 0.0;
     }
@@ -1237,6 +1273,7 @@ private:
   double last_update_sec_{-1.0};
   double last_cmd_yaw_{0.0};
   double last_avoid_yaw_{0.0};
+  double rear_hold_speed_cap_mps_{0.60};
 
   bool prev_raw_odom_valid_{false};
   double prev_raw_odom_x_{0.0};

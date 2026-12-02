@@ -173,6 +173,55 @@ class TestAnalyzeBagHelpers(unittest.TestCase):
             summary = analyze_bag_mod.format_single_summary(report)
             self.assertIn("deadbeef", summary)
 
+    def test_analyze_bag_offline_mcap_and_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bag = root / "fork_mcap_20261202_230000"
+            bag.mkdir()
+            (bag / "run_meta.json").write_text(
+                json.dumps(
+                    {
+                        "map": "fork",
+                        "tag": "mcap_test",
+                        "params_basename": "YOLO_FORK_EXP_V8_OPT_S068.yaml",
+                        "yolo_model_basename": "best_modified_yolov8s_v7_frombase.bin",
+                        "yolo_model_md5": "61fa6b8c0000",
+                        "storage_id": "mcap",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (bag / "metadata.yaml").write_text(
+                "rosbag2_bagfile_information:\n"
+                "  storage_identifier: mcap\n"
+                "  duration:\n"
+                "    nanoseconds: 10000000000\n"
+                "  message_count: 800\n"
+                "  topics_with_message_count:\n"
+                "    - topic_metadata:\n"
+                "        name: /image_raw\n"
+                "        type: sensor_msgs/msg/Image\n"
+                "      message_count: 300\n"
+                "    - topic_metadata:\n"
+                "        name: /odom\n"
+                "        type: nav_msgs/msg/Odometry\n"
+                "      message_count: 500\n",
+                encoding="utf-8",
+            )
+            (bag / "fork_mcap_20261202_230000_0.mcap").write_bytes(b"\x89MCAP0\r\n")
+
+            discovered = analyze_bag_mod.discover_bags([root])
+            self.assertEqual(discovered, [bag.resolve()])
+
+            report = analyze_bag_mod.analyze_bag(bag)
+            self.assertEqual(report["bag_name"], bag.name)
+            self.assertEqual(report["duration_s"], 10.0)
+            self.assertEqual(report["topic_counts"]["/odom"], 500)
+            self.assertEqual(report["camera_fps"]["count"], 300)
+            self.assertAlmostEqual(report["camera_fps"]["fps"], 30.0, places=1)
+            md = analyze_bag_mod.format_comparison_markdown([report])
+            self.assertIn("YOLO_FORK_EXP_V8_OPT_S068.yaml", md)
+
 
 if __name__ == "__main__":
     unittest.main()

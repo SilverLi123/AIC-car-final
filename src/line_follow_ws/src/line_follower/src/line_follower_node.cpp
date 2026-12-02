@@ -270,6 +270,12 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("intersection_cooldown", 2.0);
   // 红色避障
   this->declare_parameter("enable_red_filter", false);
+  this->declare_parameter("enable_red_digit_mask", false);
+  this->declare_parameter("red_digit_detection_topic", "hobot_dnn_detection");
+  this->declare_parameter("red_digit_mask_min_conf", 0.30);
+  this->declare_parameter("red_digit_mask_timeout_sec", 0.30);
+  this->declare_parameter("red_digit_mask_pad_px", 12);
+  this->declare_parameter("red_digit_mask_pad_bottom_px", 28);
   this->declare_parameter("enable_blue_digit_bridge", false);
   this->declare_parameter("red_h_low_1", 0);
   this->declare_parameter("red_h_high_1", 10);
@@ -581,6 +587,20 @@ void LineFollowerNode::declare_parameters()
   intersection_turn_duration_ = this->get_parameter("intersection_turn_duration").as_double();
   intersection_cooldown_ = this->get_parameter("intersection_cooldown").as_double();
   enable_red_filter_ = this->get_parameter("enable_red_filter").as_bool();
+  enable_red_digit_mask_ = this->get_parameter("enable_red_digit_mask").as_bool();
+  red_digit_detection_topic_ = this->get_parameter("red_digit_detection_topic").as_string();
+  {
+    RedDigitMaskConfig dmcfg;
+    dmcfg.min_confidence = clamp(
+      this->get_parameter("red_digit_mask_min_conf").as_double(), 0.05, 0.99);
+    dmcfg.timeout_sec = clamp(
+      this->get_parameter("red_digit_mask_timeout_sec").as_double(), 0.05, 1.50);
+    dmcfg.pad_px = std::clamp<int>(
+      static_cast<int>(this->get_parameter("red_digit_mask_pad_px").as_int()), 0, 80);
+    dmcfg.pad_bottom_px = std::clamp<int>(
+      static_cast<int>(this->get_parameter("red_digit_mask_pad_bottom_px").as_int()), 0, 120);
+    red_digit_mask_filter_.set_config(dmcfg);
+  }
   enable_blue_digit_bridge_ = this->get_parameter("enable_blue_digit_bridge").as_bool();
   red_h_low_1_ = this->get_parameter("red_h_low_1").as_int();
   red_h_high_1_ = this->get_parameter("red_h_high_1").as_int();
@@ -910,6 +930,11 @@ void LineFollowerNode::setup_interfaces()
       digit_slowdown_topic_, rclcpp::QoS(10),
       std::bind(&LineFollowerNode::digit_slowdown_callback, this, std::placeholders::_1));
   }
+  if (enable_red_digit_mask_ && !red_digit_detection_topic_.empty()) {
+    detection_targets_sub_ = this->create_subscription<ai_msgs::msg::PerceptionTargets>(
+      red_digit_detection_topic_, rclcpp::QoS(10).best_effort(),
+      std::bind(&LineFollowerNode::detection_targets_callback, this, std::placeholders::_1));
+  }
 
   if (reverse_brake_enabled_) {
     reverse_brake_timer_ = this->create_wall_timer(
@@ -991,6 +1016,7 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     det_turn_pulse_dir_ = 0;
     det_right_pulse_active_ = false;
     digit_slowdown_active_ = false;
+    red_digit_mask_filter_.reset();
     ground_cone_avoidance_.reset();
     ground_cone_last_logged_phase_ = GroundConePhase::IDLE;
     ground_corridor_tracker_.reset();
@@ -1030,6 +1056,7 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
   // 暂停后清空连续弯、避障锁存与微分历史，重新启动时由当前画面重新判断。
   if (!start_enabled_) {
     digit_slowdown_active_ = false;
+    red_digit_mask_filter_.reset();
     pause_start_time_ = this->now();
     pause_time_valid_ = true;
     g_curve_assist = CurveAssistRuntime{};
@@ -1133,6 +1160,31 @@ void LineFollowerNode::detection_cmd_callback(const geometry_msgs::msg::Twist::S
     tjunction_narrow_frames_ = 0;
     tjunction_wall_confirm_ = 0;
   }
+}
+
+void LineFollowerNode::detection_targets_callback(
+  const ai_msgs::msg::PerceptionTargets::SharedPtr msg)
+{
+  if (!msg || !enable_red_digit_mask_) {
+    return;
+  }
+  std::vector<RawDigitDetection> dets;
+  dets.reserve(msg->targets.size());
+  for (const auto & target : msg->targets) {
+    for (const auto & roi : target.rois) {
+      if (roi.rect.width <= 0 || roi.rect.height <= 0) {
+        continue;
+      }
+      dets.push_back(RawDigitDetection{
+        roi.type,
+        static_cast<double>(roi.confidence),
+        static_cast<int>(roi.rect.x_offset),
+        static_cast<int>(roi.rect.y_offset),
+        static_cast<int>(roi.rect.width),
+        static_cast<int>(roi.rect.height)});
+    }
+  }
+  red_digit_mask_filter_.update(this->now().seconds(), dets, 640, 480);
 }
 
 void LineFollowerNode::digit_slowdown_callback(const std_msgs::msg::Bool::SharedPtr msg)
@@ -1291,7 +1343,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     cv::Point2d red_center_img, div_base_img, div_target_img;
     bool red_seen = detect_red(
       frame_bgr, *result_opt, line_centroid_roi, side_sign,
-      red_center_img, div_base_img, div_target_img);
+      red_center_img, div_base_img, div_target_img, this->now().seconds());
 
     last_red_overlay_valid_ = red_seen;
 
@@ -4501,7 +4553,7 @@ bool LineFollowerNode::detect_red(
   const cv::Mat & frame_bgr, const ProcessingResult & result,
   const cv::Point2d & line_centroid_roi, double & side_sign,
   cv::Point2d & red_centroid_img, cv::Point2d & div_base_img,
-  cv::Point2d & div_target_img) const
+  cv::Point2d & div_target_img, double now_sec) const
 {
   side_sign = 0.0;
 
@@ -4551,8 +4603,28 @@ bool LineFollowerNode::detect_red(
       cv::vconcat(upper_red, result.red_mask_raw, mask_raw_storage);
     }
   }
-  const cv::Mat & mask_raw =
+  const cv::Mat & mask_raw_unmasked =
     mask_raw_storage.empty() ? result.red_mask_raw : mask_raw_storage;
+  cv::Mat mask_raw_masked;
+  if (enable_red_digit_mask_ && !mask_raw_unmasked.empty()) {
+    const auto digit_boxes =
+      red_digit_mask_filter_.active_boxes(now_sec, frame_bgr.cols, frame_bgr.rows);
+    if (!digit_boxes.empty()) {
+      mask_raw_masked = mask_raw_unmasked.clone();
+      const cv::Rect roi_bounds(0, roi_top, mask_raw_masked.cols, mask_raw_masked.rows);
+      for (const auto & db : digit_boxes) {
+        const cv::Rect box_img(db.x, db.y, db.width, db.height);
+        const cv::Rect inter = box_img & roi_bounds;
+        if (inter.width > 0 && inter.height > 0) {
+          const cv::Rect local_rect(
+            inter.x, inter.y - roi_top, inter.width, inter.height);
+          mask_raw_masked(local_rect).setTo(0);
+        }
+      }
+    }
+  }
+  const cv::Mat & mask_raw =
+    mask_raw_masked.empty() ? mask_raw_unmasked : mask_raw_masked;
   const int roi_h = std::max(1, mask_raw.rows);
   const int roi_w = std::max(1, mask_raw.cols);
   // Keep cone area ratio denominator anchored to base road ROI so distant upper cones aren't rejected.

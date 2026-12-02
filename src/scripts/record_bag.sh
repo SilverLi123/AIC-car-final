@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Record a compact zstd-compressed ROS 2 bag with experiment metadata (run_meta.json).
+# Record a ROS 2 bag (MCAP zstd_fast by default, sqlite3 fallback) with experiment metadata (run_meta.json).
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,6 +22,9 @@ INCLUDE_DEBUG_IMAGE=false
 WAIT_ENTER=false
 MIN_FREE_MB=1500
 AUTO_ANALYZE=false
+STORAGE_BACKEND="auto"  # auto | mcap | sqlite3
+RAM_STAGE=false
+CACHE_MB=""
 
 usage() {
   cat <<'EOF'
@@ -36,6 +39,10 @@ usage() {
   --note <文本>          补充实验备注（例如 "S060_LATCAP 第2圈"）
   --out-name <目录名>    自定义输出目录名（默认 <map>_<tag>_YYYYMMDD_HHMMSS）
   --bag-dir <目录>       录包保存根目录（优先可写 U 盘 /mnt/aic_usb/aic_bags_YYYYMMDD，否则 <repo>/recorded_bags）
+  --storage <模式>       存储格式：auto（默认，优先 mcap）| mcap | sqlite3
+  --ram-stage            先录到 /dev/shm（需 >=2GB 可用空间），停止后再移回 --bag-dir
+  --no-ram-stage         直接写入目标存储目录（默认）
+  --cache-mb <MB>        rosbag2 写入缓存大小 MB（默认 mcap=128, sqlite3=64）
   --debug-image          同时录制 /line_follower/debug_image（体积显著增大，默认关闭）
   --wait-enter           启动后按回车再开始录包
   --min-free-mb <MB>     磁盘最低可用空间检查阈值（默认 1500 MB）
@@ -93,6 +100,20 @@ while (($#)); do
     --bag-dir)
       (($# >= 2)) || { echo "--bag-dir 需要目录" >&2; exit 2; }
       BAG_DIR="$2"; shift 2 ;;
+    --storage)
+      (($# >= 2)) || { echo "--storage 需要 auto|mcap|sqlite3" >&2; exit 2; }
+      case "$2" in
+        auto|mcap|sqlite3) STORAGE_BACKEND="$2" ;;
+        *) echo "不支持的存储格式：$2（可选 auto / mcap / sqlite3）" >&2; exit 2 ;;
+      esac
+      shift 2 ;;
+    --ram-stage)
+      RAM_STAGE=true; shift ;;
+    --no-ram-stage)
+      RAM_STAGE=false; shift ;;
+    --cache-mb)
+      (($# >= 2)) || { echo "--cache-mb 需要整数" >&2; exit 2; }
+      CACHE_MB="$2"; shift 2 ;;
     --debug-image)
       INCLUDE_DEBUG_IMAGE=true; shift ;;
     --wait-enter)
@@ -110,6 +131,9 @@ while (($#)); do
 done
 
 [[ "$MIN_FREE_MB" =~ ^[0-9]+$ ]] || { echo "--min-free-mb 必须为非负整数：$MIN_FREE_MB" >&2; exit 2; }
+if [[ -n "$CACHE_MB" ]]; then
+  [[ "$CACHE_MB" =~ ^[0-9]+$ ]] || { echo "--cache-mb 必须为非负整数：$CACHE_MB" >&2; exit 2; }
+fi
 
 if [[ -n "$PARAMS" && -e "$PARAMS" ]]; then
   PARAMS="$(abs_path "$PARAMS")"
@@ -155,6 +179,39 @@ BAG_PATH="$BAG_DIR/$BAG_NAME"
 if [[ -e "$BAG_PATH" ]]; then
   BAG_NAME="${BAG_NAME}_$$"
   BAG_PATH="$BAG_DIR/$BAG_NAME"
+fi
+
+if [[ "$STORAGE_BACKEND" == "auto" ]]; then
+  if ros2 bag record --help 2>/dev/null | grep -qw "mcap"; then
+    STORAGE_BACKEND="mcap"
+  else
+    STORAGE_BACKEND="sqlite3"
+  fi
+fi
+if [[ -z "$CACHE_MB" ]]; then
+  if [[ "$STORAGE_BACKEND" == "mcap" ]]; then
+    CACHE_MB=128
+  else
+    CACHE_MB=64
+  fi
+fi
+CACHE_BYTES=$((CACHE_MB * 1024 * 1024))
+
+REC_TARGET_PATH="$BAG_PATH"
+RAM_STAGED_ACTIVE=false
+if [[ "$RAM_STAGE" == true ]]; then
+  if [[ -d /dev/shm && -w /dev/shm ]]; then
+    shm_avail_mb="$(df -Pm /dev/shm | awk 'NR==2 { print $4 }')"
+    if [[ "$shm_avail_mb" =~ ^[0-9]+$ ]] && ((shm_avail_mb >= 2048)); then
+      REC_TARGET_PATH="/dev/shm/aic_bag_stage_${BAG_NAME}_$$"
+      rm -rf "$REC_TARGET_PATH"
+      RAM_STAGED_ACTIVE=true
+    else
+      echo "警告：/dev/shm 可用空间不足 2048 MB（当前 ${shm_avail_mb:-?} MB），已回退直接写入 $BAG_PATH" >&2
+    fi
+  else
+    echo "警告：/dev/shm 不可写，已回退直接写入 $BAG_PATH" >&2
+  fi
 fi
 
 TOPICS=(
@@ -210,6 +267,8 @@ write_run_meta() {
   META_STARTED_AT="$STARTED_AT" \
   META_ENDED_AT="$ended_at" \
   META_DURATION_SEC="$duration_sec" \
+  META_STORAGE="$STORAGE_BACKEND" \
+  META_RAM_STAGED="$RAM_STAGED_ACTIVE" \
   python3 - << 'PYEOF'
 import hashlib
 import json
@@ -256,6 +315,11 @@ if model_raw and not model_path:
 
 db3_files = sorted(p.name for p in bag_path.glob("*.db3"))
 db3_bytes = sum(p.stat().st_size for p in bag_path.glob("*.db3") if p.is_file())
+mcap_files = sorted(p.name for p in bag_path.glob("*.mcap"))
+mcap_bytes = sum(p.stat().st_size for p in bag_path.glob("*.mcap") if p.is_file())
+bag_files = sorted(mcap_files + db3_files)
+bag_total_bytes = mcap_bytes + db3_bytes
+storage_id = "mcap" if mcap_files else os.environ.get("META_STORAGE", "sqlite3")
 
 meta = {
     "bag_name": os.environ["META_BAG_NAME"],
@@ -270,11 +334,17 @@ meta = {
     "yolo_model_md5": model_md5,
     "yolo_model_size_bytes": model_size,
     "include_debug_image": os.environ.get("META_DEBUG_IMAGE") == "true",
+    "storage_id": storage_id,
+    "ram_staged": os.environ.get("META_RAM_STAGED") == "true",
     "git_commit": os.environ.get("META_GIT_COMMIT", ""),
     "started_at": os.environ.get("META_STARTED_AT", ""),
     "ended_at": os.environ.get("META_ENDED_AT", ""),
     "duration_sec": int(os.environ.get("META_DURATION_SEC", "0")),
     "hostname": socket.gethostname(),
+    "bag_files": bag_files,
+    "bag_total_bytes": bag_total_bytes,
+    "mcap_files": mcap_files,
+    "mcap_total_bytes": mcap_bytes,
     "db3_files": db3_files,
     "db3_total_bytes": db3_bytes,
 }
@@ -293,7 +363,7 @@ finalize_bag() {
   if [[ -n "$REC_PID" ]] && kill -0 "$REC_PID" 2>/dev/null; then
     kill -INT "$REC_PID" 2>/dev/null || true
     local waited=0
-    while kill -0 "$REC_PID" 2>/dev/null && ((waited < 50)); do
+    while kill -0 "$REC_PID" 2>/dev/null && ((waited < 100)); do
       sleep 0.1
       ((waited += 1))
     done
@@ -305,21 +375,34 @@ finalize_bag() {
     fi
   fi
 
+  if [[ "$REC_TARGET_PATH" != "$BAG_PATH" && -d "$REC_TARGET_PATH" ]]; then
+    echo "正在将暂存录包从 /dev/shm 落盘至：$BAG_PATH"
+    if ! mv "$REC_TARGET_PATH" "$BAG_PATH" 2>/dev/null; then
+      mkdir -p "$BAG_PATH"
+      cp -a "$REC_TARGET_PATH"/. "$BAG_PATH"/ && rm -rf "$REC_TARGET_PATH"
+    fi
+  fi
+
   write_run_meta
 
   if [[ -d "$BAG_PATH" ]]; then
-    local total_kb total_mb has_db3=false has_meta=false
+    local total_kb total_mb has_db3=false has_mcap=false has_data=false has_meta=false
     if ls "$BAG_PATH"/*.db3 >/dev/null 2>&1; then
       has_db3=true
+      has_data=true
+    fi
+    if ls "$BAG_PATH"/*.mcap >/dev/null 2>&1; then
+      has_mcap=true
+      has_data=true
     fi
     [[ -f "$BAG_PATH/metadata.yaml" ]] && has_meta=true
     total_kb="$(du -sk "$BAG_PATH" | awk '{print $1}')"
     total_mb="$(awk -v kb="$total_kb" 'BEGIN { printf "%.1f", kb / 1024.0 }')"
     echo ""
-    echo "录包完成：$BAG_PATH（${total_mb} MB，db3=${has_db3}，metadata.yaml=${has_meta}）"
+    echo "录包完成：$BAG_PATH（${total_mb} MB，mcap=${has_mcap}，db3=${has_db3}，metadata.yaml=${has_meta}）"
     echo "离线分析命令："
     echo "  python3 src/scripts/analyze_bag.py \"$BAG_PATH\""
-    if [[ "$AUTO_ANALYZE" == true && "$has_db3" == true && -f "$ROOT/src/scripts/analyze_bag.py" ]]; then
+    if [[ "$AUTO_ANALYZE" == true && "$has_data" == true && -f "$ROOT/src/scripts/analyze_bag.py" ]]; then
       python3 "$ROOT/src/scripts/analyze_bag.py" "$BAG_PATH" || true
     fi
   else
@@ -337,20 +420,39 @@ trap on_signal INT TERM HUP
 
 echo "开始录包："
 echo "  目录：$BAG_PATH"
+[[ "$RAM_STAGED_ACTIVE" != true ]] || echo "  暂存：$REC_TARGET_PATH"
 [[ -z "$MAP" ]] || echo "  地图：$MAP"
 [[ -z "$TAG" ]] || echo "  标签：$TAG"
 [[ -z "$PARAMS" ]] || echo "  参数：$(basename "$PARAMS")"
 [[ -z "$MODEL" ]] || echo "  模型：$(basename "$MODEL")"
 [[ -z "$NOTE" ]] || echo "  备注：$NOTE"
-echo "  压缩：sqlite3 + zstd（${#TOPICS[@]} 个话题，按 Ctrl+C 停止并刷新索引）"
+echo "  存储：${STORAGE_BACKEND}（缓存 ${CACHE_MB} MB，${#TOPICS[@]} 个话题，按 Ctrl+C 停止并刷新索引）"
 
-ros2 bag record -s sqlite3 \
-  --compression-mode message \
-  --compression-format zstd \
-  --compression-threads 1 \
-  --max-cache-size 536870912 \
-  -o "$BAG_PATH" \
-  "${TOPICS[@]}" &
+REC_PREFIX=()
+if command -v ionice >/dev/null 2>&1; then
+  REC_PREFIX+=(ionice -c 2 -n 7)
+fi
+if command -v nice >/dev/null 2>&1; then
+  REC_PREFIX+=(nice -n 10)
+fi
+
+if [[ "$STORAGE_BACKEND" == "mcap" ]]; then
+  "${REC_PREFIX[@]}" ros2 bag record -s mcap \
+    --storage-preset-profile zstd_fast \
+    --max-cache-size "$CACHE_BYTES" \
+    -o "$REC_TARGET_PATH" \
+    "${TOPICS[@]}" &
+else
+  "${REC_PREFIX[@]}" ros2 bag record -s sqlite3 \
+    --storage-preset-profile none \
+    --compression-mode message \
+    --compression-format zstd \
+    --compression-threads 2 \
+    --compression-queue-size 512 \
+    --max-cache-size "$CACHE_BYTES" \
+    -o "$REC_TARGET_PATH" \
+    "${TOPICS[@]}" &
+fi
 REC_PID=$!
 
 set +e

@@ -1100,6 +1100,171 @@ void test_sharp_curve_clipped_inner_outer_cone_picks_inward_preview()
   std::cout << "[PASS] test_sharp_curve_clipped_inner_outer_cone_picks_inward_preview\n";
 }
 
+void test_sharp_left_bend_clipped_inner_never_locks_outer_into_cone()
+{
+  GroundConeAvoidance gca;
+  auto cfg = gca.config();
+  cfg.max_yaw_rate_rps = 1.25;
+  cfg.max_lat_accel_mps2 = 0.28;
+  cfg.safety_margin_m = 0.004;
+  cfg.recovery_sec = 0.15;
+  cfg.rear_clear_margin_m = 0.010;
+  gca.set_config(cfg);
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  gca.set_homography(gh);
+
+  double t = 500.0;
+  {
+    GroundConeInput init_in;
+    init_in.now_sec = t;
+    init_in.cone_seen = false;
+    init_in.odom_valid = true;
+    init_in.odom_x_m = 0.0;
+    init_in.odom_speed_mps = 0.23;
+    init_in.nominal_speed_mps = 0.23;
+    init_in.nominal_yaw_rps = 0.72;
+    gca.step(init_in);
+  }
+
+  const double odom_xs[] = {0.00, 0.05, 0.10, 0.15, 0.195};
+  GroundConeDecision pre{};
+  GroundConeDecision locked{};
+  for (int i = 0; i < 5; ++i) {
+    t += 0.04;
+    const double x_cam = 0.41 - odom_xs[i];
+    double u_c = 0.0, v_c = 0.0, u_nom = 0.0, v_tmp = 0.0;
+    ground_to_pixel(gh, x_cam, 0.08, &u_c, &v_c);
+    ground_to_pixel(gh, x_cam, 0.06, &u_nom, &v_tmp);
+
+    GroundConeInput in;
+    in.now_sec = t;
+    in.cone_seen = true;
+    in.cone_u = u_c;
+    in.cone_v = v_c;
+    in.cone_left_u = u_c - 16.0;
+    in.cone_right_u = u_c + 16.0;
+    in.road_edges_valid = true;
+    in.road_left_u = 4.0;
+    in.road_right_u = 635.0;
+    in.road_left_bounded = false;
+    in.road_right_bounded = false;
+    in.odom_valid = true;
+    in.odom_x_m = odom_xs[i];
+    in.odom_speed_mps = 0.23;
+    in.nominal_speed_mps = 0.23;
+    in.nominal_yaw_rps = 0.72 + 0.045 * i;
+    in.line_target_valid = true;
+    in.line_target_u = u_nom;
+
+    const GroundConeDecision d = gca.step(in);
+    if (i < 4) {
+      pre = d;
+      assert(pre.phase == GroundConePhase::PREVIEW);
+      assert(pre.side == 1);
+    } else {
+      locked = d;
+    }
+  }
+  assert(locked.phase == GroundConePhase::LOCKED);
+  assert(locked.side == 1);
+  assert(locked.yaw > 0.0);
+  std::cout << "[PASS] test_sharp_left_bend_clipped_inner_never_locks_outer_into_cone\n";
+}
+
+void test_rear_clear_hold_does_not_surge_speed_into_exit_curve()
+{
+  const GroundHomography gh = GroundHomography::checked_default_20261030();
+  double u_c = 0.0, v_c = 0.0, u_l = 0.0, u_r = 0.0, v_tmp = 0.0;
+  ground_to_pixel(gh, 0.40, 0.03, &u_c, &v_c);
+  ground_to_pixel(gh, 0.40, 0.25, &u_l, &v_tmp);
+  ground_to_pixel(gh, 0.40, -0.25, &u_r, &v_tmp);
+
+  // (a) Slow dodge entry (0.29 m/s) followed by high nominal straight speed (0.54 m/s) stays capped <= 0.35 m/s
+  {
+    GroundConeAvoidance gca;
+    gca.set_homography(gh);
+    gca.set_config(make_ring_cfg());
+
+    GroundConeInput in;
+    in.now_sec = 600.0;
+    in.cone_seen = true;
+    in.cone_u = u_c;
+    in.cone_v = v_c;
+    in.cone_left_u = u_c - 10.0;
+    in.cone_right_u = u_c + 10.0;
+    in.road_edges_valid = true;
+    in.road_left_u = u_l;
+    in.road_right_u = u_r;
+    in.road_left_bounded = true;
+    in.road_right_bounded = true;
+    in.odom_valid = true;
+    in.odom_x_m = 0.0;
+    in.odom_speed_mps = 0.40;
+    in.nominal_speed_mps = 0.50;
+    in.nominal_yaw_rps = -0.30;
+    in.line_target_valid = true;
+    in.line_target_u = 340.5;
+    gca.step(in);
+    in.now_sec = 600.04;
+    const GroundConeDecision lock_d = gca.step(in);
+    assert(lock_d.phase == GroundConePhase::LOCKED);
+    assert(lock_d.side == -1);
+
+    in.now_sec = 600.08;
+    in.cone_seen = false;
+    in.odom_x_m = 0.42;
+    in.odom_speed_mps = 0.29;
+    in.nominal_speed_mps = 0.54;
+    in.nominal_yaw_rps = -0.25;
+    const GroundConeDecision hold_d = gca.step(in);
+    assert(hold_d.phase == GroundConePhase::REAR_CLEAR_HOLD);
+    assert(hold_d.speed <= 0.35 + 1e-9);
+  }
+
+  // (b) Ring S060 straightaway entry at 0.55 m/s preserves >= 0.54 m/s pass speed
+  {
+    GroundConeAvoidance gca;
+    gca.set_homography(gh);
+    gca.set_config(make_ring_cfg());
+
+    GroundConeInput in;
+    in.now_sec = 700.0;
+    in.cone_seen = true;
+    in.cone_u = u_c;
+    in.cone_v = v_c;
+    in.cone_left_u = u_c - 10.0;
+    in.cone_right_u = u_c + 10.0;
+    in.road_edges_valid = true;
+    in.road_left_u = u_l;
+    in.road_right_u = u_r;
+    in.road_left_bounded = true;
+    in.road_right_bounded = true;
+    in.odom_valid = true;
+    in.odom_x_m = 0.0;
+    in.odom_speed_mps = 0.55;
+    in.nominal_speed_mps = 0.58;
+    in.nominal_yaw_rps = -0.15;
+    in.line_target_valid = true;
+    in.line_target_u = 340.5;
+    gca.step(in);
+    in.now_sec = 700.04;
+    const GroundConeDecision lock_d = gca.step(in);
+    assert(lock_d.phase == GroundConePhase::LOCKED);
+
+    in.now_sec = 700.08;
+    in.cone_seen = false;
+    in.odom_x_m = 0.42;
+    in.odom_speed_mps = 0.55;
+    in.nominal_speed_mps = 0.58;
+    in.nominal_yaw_rps = -0.15;
+    const GroundConeDecision hold_d = gca.step(in);
+    assert(hold_d.phase == GroundConePhase::REAR_CLEAR_HOLD);
+    assert(hold_d.speed >= 0.54 - 1e-9);
+  }
+
+  std::cout << "[PASS] test_rear_clear_hold_does_not_surge_speed_into_exit_curve\n";
+}
+
 }  // namespace
 
 int main()
@@ -1123,6 +1288,8 @@ int main()
   test_bottom_clipped_close_cone_does_not_drag_forward();
   test_preview_negative_margin_flips_immediately_when_opposite_wider();
   test_sharp_curve_clipped_inner_outer_cone_picks_inward_preview();
-  std::cout << "ALL 19 GROUND CONE AVOIDANCE TESTS PASSED.\n";
+  test_sharp_left_bend_clipped_inner_never_locks_outer_into_cone();
+  test_rear_clear_hold_does_not_surge_speed_into_exit_curve();
+  std::cout << "ALL 21 GROUND CONE AVOIDANCE TESTS PASSED.\n";
   return 0;
 }

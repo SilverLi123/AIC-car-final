@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Fast SQLite + zstd analyzer for AIC ROS 2 bags (single-bag & multi-bag table).
+"""Fast SQLite + zstd / MCAP analyzer for AIC ROS 2 bags (single-bag & multi-bag table).
 
 Works in two modes seamlessly:
 1. Full telemetry mode (RDK X5 / ROS 2 host with rclpy.serialization):
-   Queries SQLite directly, skips image payload blobs (timestamps only for FPS),
-   decompresses zstd-compressed telemetry messages, and computes lap time,
-   speed stats, reverse-brake coast distance, red-avoid lateral accel / swing,
-   YOLO digit triggers, and T-junction merge events.
+   Queries SQLite directly (or reads MCAP via rosbag2_py), skips image payload blobs
+   (timestamps only for FPS), decompresses zstd-compressed telemetry messages, and
+   computes lap time, speed stats, reverse-brake coast distance, red-avoid lateral
+   accel / swing, YOLO digit triggers, and T-junction merge events.
 2. Offline metadata mode (e.g. macOS without ROS 2 Python packages):
-   Reads run_meta.json, metadata.yaml, and SQLite topic timestamps / rates.
+   Reads run_meta.json, metadata.yaml, and SQLite/MCAP topic counts & rates.
 """
 
 from __future__ import annotations
@@ -374,13 +374,43 @@ def _load_metadata_yaml_summary(bag_dir: Path) -> Dict[str, Any]:
         return {}
     text = meta_path.read_text(encoding="utf-8", errors="replace")
     out: Dict[str, Any] = {}
-    for key in ("compression_format", "compression_mode", "message_count"):
+    for key in ("storage_identifier", "compression_format", "compression_mode", "message_count"):
         m = re.search(rf"^\s*{key}:\s*(.+)$", text, re.MULTILINE)
         if m:
             out[key] = m.group(1).strip().strip('"').strip("'")
     m_dur = re.search(r"duration:\s*\n\s*nanoseconds:\s*(\d+)", text)
     if m_dur:
         out["duration_s"] = round(int(m_dur.group(1)) / 1e9, 3)
+
+    topic_counts: Dict[str, int] = {}
+    in_topics = False
+    topics_indent: Optional[int] = None
+    cur_name: Optional[str] = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if stripped.startswith("topics_with_message_count:"):
+            in_topics = True
+            topics_indent = indent
+            cur_name = None
+            continue
+        if in_topics:
+            if topics_indent is not None and indent <= topics_indent and not stripped.startswith("-"):
+                in_topics = False
+                continue
+            if stripped.startswith("- topic_metadata:") or stripped == "-":
+                cur_name = None
+                continue
+            if stripped.startswith("name:"):
+                cur_name = stripped.split(":", 1)[1].strip().strip('"').strip("'")
+            elif stripped.startswith("message_count:") and cur_name:
+                val = stripped.split(":", 1)[1].strip()
+                if val.isdigit():
+                    topic_counts[cur_name] = int(val)
+    if topic_counts:
+        out["topic_counts"] = topic_counts
     return out
 
 
@@ -392,6 +422,15 @@ def _try_get_ros2_deserializer():
         return deserialize_message, get_message
     except ImportError:
         return None, None
+
+
+def _try_get_rosbag2_py():
+    try:
+        import rosbag2_py  # type: ignore
+
+        return rosbag2_py
+    except ImportError:
+        return None
 
 
 def _yaw_from_quat(q: Any) -> float:
@@ -409,8 +448,9 @@ def analyze_bag(bag_dir: Path) -> Dict[str, Any]:
     run_meta = _load_run_meta(bag_dir)
     yaml_meta = _load_metadata_yaml_summary(bag_dir)
     db3_files = sorted(bag_dir.glob("*.db3"))
+    mcap_files = sorted(bag_dir.glob("*.mcap"))
     total_size_mb = round(
-        sum(p.stat().st_size for p in db3_files if p.is_file()) / (1024 * 1024), 2
+        sum(p.stat().st_size for p in (db3_files + mcap_files) if p.is_file()) / (1024 * 1024), 2
     )
 
     topic_counts: Dict[str, int] = {}
@@ -429,8 +469,15 @@ def analyze_bag(bag_dir: Path) -> Dict[str, Any]:
     rosout_raw: List[Tuple[int, str]] = []
 
     deserialize_message, get_message = _try_get_ros2_deserializer()
-    telemetry_available = deserialize_message is not None and get_message is not None
+    rosbag2_py = _try_get_rosbag2_py() if mcap_files else None
+    telemetry_available = (
+        deserialize_message is not None
+        and get_message is not None
+        and (bool(db3_files) or rosbag2_py is not None)
+    )
     msg_type_cache: Dict[str, Any] = {}
+    approx_camera_fps: Optional[Dict[str, Any]] = None
+    approx_debug_fps: Optional[Dict[str, Any]] = None
 
     wanted_telemetry = {
         "/odom",
@@ -443,74 +490,122 @@ def analyze_bag(bag_dir: Path) -> Dict[str, Any]:
         "/rosout",
     }
 
-    for db3_path in db3_files:
-        conn = sqlite3.connect(f"file:{db3_path}?mode=ro", uri=True)
-        try:
-            cur = conn.cursor()
-            cur.execute("SELECT id, name, type FROM topics")
-            topics_by_id = {row[0]: (row[1], row[2]) for row in cur.fetchall()}
+    def _record_telemetry_msg(tname: str, ts: int, msg: Any) -> None:
+        if tname == "/odom":
+            odom_raw.append(
+                (
+                    ts,
+                    float(msg.pose.pose.position.x),
+                    float(msg.pose.pose.position.y),
+                    float(msg.twist.twist.linear.x),
+                )
+            )
+        elif tname == "/cmd_vel":
+            cmd_vel_raw.append((ts, float(msg.linear.x), float(msg.angular.z)))
+        elif tname == "/cmd_vel_avoid":
+            avoid_raw.append((ts, float(msg.linear.x), float(msg.angular.z)))
+        elif tname == "/cmd_vel_stop":
+            stop_raw.append((ts, float(msg.linear.x)))
+        elif tname == "/cmd_vel_detection":
+            det_cmd_raw.append((ts, float(msg.linear.x), float(msg.angular.z)))
+        elif tname == "/line_follower/start_cmd":
+            start_cmd_raw.append((ts, bool(msg.data)))
+        elif tname == "/line_follower/track_state":
+            track_states.append((ts, str(msg.data)))
+        elif tname == "/rosout":
+            rosout_raw.append((ts, str(msg.msg)))
 
-            cur.execute("SELECT topic_id, COUNT(*), MIN(timestamp), MAX(timestamp) FROM messages GROUP BY topic_id")
-            for tid, cnt, tmin, tmax in cur.fetchall():
-                tname = topics_by_id.get(tid, (f"topic_{tid}", ""))[0]
-                topic_counts[tname] = topic_counts.get(tname, 0) + int(cnt)
-                if tmin is not None:
-                    global_t_min_ns = int(tmin) if global_t_min_ns is None else min(global_t_min_ns, int(tmin))
-                if tmax is not None:
-                    global_t_max_ns = int(tmax) if global_t_max_ns is None else max(global_t_max_ns, int(tmax))
+    if db3_files:
+        for db3_path in db3_files:
+            conn = sqlite3.connect(f"file:{db3_path}?mode=ro", uri=True)
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT id, name, type FROM topics")
+                topics_by_id = {row[0]: (row[1], row[2]) for row in cur.fetchall()}
 
-            # Image streams: timestamps only (never pull megabytes of image blobs)
-            for tid, (tname, _) in topics_by_id.items():
+                cur.execute("SELECT topic_id, COUNT(*), MIN(timestamp), MAX(timestamp) FROM messages GROUP BY topic_id")
+                for tid, cnt, tmin, tmax in cur.fetchall():
+                    tname = topics_by_id.get(tid, (f"topic_{tid}", ""))[0]
+                    topic_counts[tname] = topic_counts.get(tname, 0) + int(cnt)
+                    if tmin is not None:
+                        global_t_min_ns = int(tmin) if global_t_min_ns is None else min(global_t_min_ns, int(tmin))
+                    if tmax is not None:
+                        global_t_max_ns = int(tmax) if global_t_max_ns is None else max(global_t_max_ns, int(tmax))
+
+                # Image streams: timestamps only (never pull megabytes of image blobs)
+                for tid, (tname, _) in topics_by_id.items():
+                    if tname == "/image_raw":
+                        cur.execute("SELECT timestamp FROM messages WHERE topic_id=? ORDER BY timestamp", (tid,))
+                        image_timestamps_ns.extend(int(r[0]) for r in cur.fetchall())
+                    elif tname == "/line_follower/debug_image":
+                        cur.execute("SELECT timestamp FROM messages WHERE topic_id=? ORDER BY timestamp", (tid,))
+                        debug_image_timestamps_ns.extend(int(r[0]) for r in cur.fetchall())
+
+                if telemetry_available and deserialize_message is not None and get_message is not None:
+                    selected_ids = [
+                        tid for tid, (tname, _) in topics_by_id.items() if tname in wanted_telemetry
+                    ]
+                    if selected_ids:
+                        placeholders = ",".join("?" for _ in selected_ids)
+                        cur.execute(
+                            f"SELECT topic_id, timestamp, data FROM messages "
+                            f"WHERE topic_id IN ({placeholders}) ORDER BY timestamp",
+                            selected_ids,
+                        )
+                        for tid, ts_ns, blob in cur:
+                            tname, ttype = topics_by_id[tid]
+                            if ttype not in msg_type_cache:
+                                msg_type_cache[ttype] = get_message(ttype)
+                            raw_bytes = decompress_if_zstd(bytes(blob))
+                            msg = deserialize_message(raw_bytes, msg_type_cache[ttype])
+                            _record_telemetry_msg(tname, int(ts_ns), msg)
+            finally:
+                conn.close()
+    elif mcap_files:
+        if telemetry_available and rosbag2_py is not None and deserialize_message is not None and get_message is not None:
+            reader = rosbag2_py.SequentialReader()
+            reader.open(
+                rosbag2_py.StorageOptions(uri=str(bag_dir), storage_id="mcap"),
+                rosbag2_py.ConverterOptions("", ""),
+            )
+            topic_types = {x.name: x.type for x in reader.get_all_topics_and_types()}
+            while reader.has_next():
+                tname, raw_bytes, ts_ns = reader.read_next()
+                ts = int(ts_ns)
+                topic_counts[tname] = topic_counts.get(tname, 0) + 1
+                global_t_min_ns = ts if global_t_min_ns is None else min(global_t_min_ns, ts)
+                global_t_max_ns = ts if global_t_max_ns is None else max(global_t_max_ns, ts)
                 if tname == "/image_raw":
-                    cur.execute("SELECT timestamp FROM messages WHERE topic_id=? ORDER BY timestamp", (tid,))
-                    image_timestamps_ns.extend(int(r[0]) for r in cur.fetchall())
+                    image_timestamps_ns.append(ts)
                 elif tname == "/line_follower/debug_image":
-                    cur.execute("SELECT timestamp FROM messages WHERE topic_id=? ORDER BY timestamp", (tid,))
-                    debug_image_timestamps_ns.extend(int(r[0]) for r in cur.fetchall())
-
-            if telemetry_available and deserialize_message is not None and get_message is not None:
-                selected_ids = [
-                    tid for tid, (tname, _) in topics_by_id.items() if tname in wanted_telemetry
-                ]
-                if selected_ids:
-                    placeholders = ",".join("?" for _ in selected_ids)
-                    cur.execute(
-                        f"SELECT topic_id, timestamp, data FROM messages "
-                        f"WHERE topic_id IN ({placeholders}) ORDER BY timestamp",
-                        selected_ids,
-                    )
-                    for tid, ts_ns, blob in cur:
-                        tname, ttype = topics_by_id[tid]
-                        if ttype not in msg_type_cache:
-                            msg_type_cache[ttype] = get_message(ttype)
-                        raw_bytes = decompress_if_zstd(bytes(blob))
-                        msg = deserialize_message(raw_bytes, msg_type_cache[ttype])
-                        ts = int(ts_ns)
-                        if tname == "/odom":
-                            odom_raw.append(
-                                (
-                                    ts,
-                                    float(msg.pose.pose.position.x),
-                                    float(msg.pose.pose.position.y),
-                                    float(msg.twist.twist.linear.x),
-                                )
-                            )
-                        elif tname == "/cmd_vel":
-                            cmd_vel_raw.append((ts, float(msg.linear.x), float(msg.angular.z)))
-                        elif tname == "/cmd_vel_avoid":
-                            avoid_raw.append((ts, float(msg.linear.x), float(msg.angular.z)))
-                        elif tname == "/cmd_vel_stop":
-                            stop_raw.append((ts, float(msg.linear.x)))
-                        elif tname == "/cmd_vel_detection":
-                            det_cmd_raw.append((ts, float(msg.linear.x), float(msg.angular.z)))
-                        elif tname == "/line_follower/start_cmd":
-                            start_cmd_raw.append((ts, bool(msg.data)))
-                        elif tname == "/line_follower/track_state":
-                            track_states.append((ts, str(msg.data)))
-                        elif tname == "/rosout":
-                            rosout_raw.append((ts, str(msg.msg)))
-        finally:
-            conn.close()
+                    debug_image_timestamps_ns.append(ts)
+                elif tname in wanted_telemetry and tname in topic_types:
+                    ttype = topic_types[tname]
+                    if ttype not in msg_type_cache:
+                        msg_type_cache[ttype] = get_message(ttype)
+                    msg = deserialize_message(bytes(raw_bytes), msg_type_cache[ttype])
+                    _record_telemetry_msg(tname, ts, msg)
+        else:
+            yaml_counts = yaml_meta.get("topic_counts")
+            if isinstance(yaml_counts, dict):
+                topic_counts.update({str(k): int(v) for k, v in yaml_counts.items()})
+            dur_meta = float(yaml_meta.get("duration_s", run_meta.get("duration_sec", 0.0)) or 0.0)
+            img_cnt = int(topic_counts.get("/image_raw", 0))
+            if img_cnt > 0:
+                approx_camera_fps = {
+                    "count": img_cnt,
+                    "duration_s": round(dur_meta, 3),
+                    "fps": round(img_cnt / dur_meta, 2) if dur_meta > 1e-6 else 0.0,
+                    "max_gap_ms": 0.0,
+                }
+            dbg_cnt = int(topic_counts.get("/line_follower/debug_image", 0))
+            if dbg_cnt > 0:
+                approx_debug_fps = {
+                    "count": dbg_cnt,
+                    "duration_s": round(dur_meta, 3),
+                    "fps": round(dbg_cnt / dur_meta, 2) if dur_meta > 1e-6 else 0.0,
+                    "max_gap_ms": 0.0,
+                }
 
     t0_ns = global_t_min_ns or 0
     duration_s = (
@@ -555,8 +650,8 @@ def analyze_bag(bag_dir: Path) -> Dict[str, Any]:
         "duration_s": duration_s,
         "active_run_s": active_run_s,
         "topic_counts": topic_counts,
-        "camera_fps": compute_fps_and_max_gap(image_timestamps_ns),
-        "debug_image_fps": compute_fps_and_max_gap(debug_image_timestamps_ns),
+        "camera_fps": approx_camera_fps if approx_camera_fps is not None else compute_fps_and_max_gap(image_timestamps_ns),
+        "debug_image_fps": approx_debug_fps if approx_debug_fps is not None else compute_fps_and_max_gap(debug_image_timestamps_ns),
         "odom": {
             "dist_m": total_odom_dist_m,
             "mean_moving_speed": mean_moving_speed,
@@ -579,7 +674,7 @@ def discover_bags(inputs: Sequence[Path]) -> List[Path]:
     for p in inputs:
         if not p.exists():
             continue
-        if p.is_dir() and (list(p.glob("*.db3")) or (p / "metadata.yaml").is_file()):
+        if p.is_dir() and (list(p.glob("*.db3")) or list(p.glob("*.mcap")) or (p / "metadata.yaml").is_file()):
             rp = p.resolve()
             if rp not in seen:
                 seen.add(rp)
@@ -587,7 +682,7 @@ def discover_bags(inputs: Sequence[Path]) -> List[Path]:
         elif p.is_dir():
             for child in sorted(p.iterdir()):
                 if child.is_dir() and (
-                    list(child.glob("*.db3")) or (child / "metadata.yaml").is_file()
+                    list(child.glob("*.db3")) or list(child.glob("*.mcap")) or (child / "metadata.yaml").is_file()
                 ):
                     rc = child.resolve()
                     if rc not in seen:
